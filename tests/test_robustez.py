@@ -6,6 +6,7 @@ import pytest
 
 from app import repositorio as repo
 from app.portal import ErroTemporario
+from tests.conftest import base_igual_ao_portal
 
 
 def _so_lista(amb) -> None:
@@ -61,6 +62,15 @@ def test_detalhe_que_o_banco_recusa_nao_trava_a_fila(ambiente):
 
 
 # ---------- achado 2: um item que o Postgres recusa não pode travar a página ----------
+def test_item_que_o_banco_recusa_nao_trava_a_carga(ambiente):
+    amb = ambiente(quantidade=60)
+    amb.falha("valor_gigante", rota="/v2/entregas", vezes=1)  # 1º item da 1ª página
+    amb.carga_completa(max_voltas=20)
+    assert repo.estado(amb.conn)["fase"] == "incremental", "a carga ficou presa na página"
+    assert amb.contar("SELECT count(*) FROM entregas") == 59
+    amb.sync.reconciliar()  # a reconciliação traz a que ficou de fora
+    amb.esvaziar_fila()
+    base_igual_ao_portal(amb)
 
 
 # ---------- achado 5: um "portal vazio" de uma resposta só não vira 3000 suspeitas ----------

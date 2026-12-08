@@ -96,7 +96,12 @@ class Sincronizador:
         for bruto in itens:
             try:
                 entrega = EntregaResumo.model_validate(bruto)
-            except ValidationError:
+                # Savepoint por item: se o banco recusar ESTE item (valor fora da precisão da
+                # coluna, caractere NUL...), só ele é desfeito; a página e o checkpoint seguem.
+                with self.conn.transaction():
+                    resultado = repo.gravar_entrega(self.conn, entrega, bruto, agora, "lista",
+                                                    prioridade)
+            except (ValidationError, psycopg.DataError):
                 invalidos += 1
                 codigo = bruto.get("codigo_rastreio") if isinstance(bruto, dict) else None
                 existe = isinstance(codigo, str) and self.conn.execute(
@@ -105,7 +110,6 @@ class Sincronizador:
                 if existe:
                     repo.enfileirar(self.conn, codigo, existe[0], agora, prioridade)
                 continue
-            resultado = repo.gravar_entrega(self.conn, entrega, bruto, agora, "lista", prioridade)
             if contagem is not None:
                 contagem[resultado.value] = contagem.get(resultado.value, 0) + 1
             if resultado is repo.Resultado.ANTIGA:
@@ -115,7 +119,8 @@ class Sincronizador:
             validos.append(entrega)
         if invalidos:
             repo.registrar_evento(self.conn, agora, "aviso", "item_invalido",
-                                  f"{invalidos} item(ns) fora do contrato ignorado(s) nesta página")
+                                  f"{invalidos} item(ns) fora do contrato ou recusado(s) pelo banco "
+                                  "ignorado(s) nesta página (a reconciliação os traz depois)")
         return validos, invalidos
 
     # ---------- carga inicial ----------
