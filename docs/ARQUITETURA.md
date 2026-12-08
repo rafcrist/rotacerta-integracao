@@ -144,8 +144,12 @@ Cada volta do laço:
 2. Consulta o estado da conta, se a última consulta tiver mais de 5 min.
 3. Executa o trabalho da fase:
    - **carga inicial:** 1 página da lista, depois um lote de até 10 detalhes;
-   - **incremental:** um ciclo incremental a cada 30 s, um lote de até 20 detalhes, uma verificação de contagem a cada 5 min, uma reconciliação a cada 30 min (com intervalo mínimo de 10 min entre reconciliações disparadas) e uma auditoria de 1 histórico por volta.
+   - **incremental:** um ciclo incremental a cada 30 s, um lote de até 20 detalhes, uma verificação de contagem a cada 5 min, uma reconciliação a cada 30 min (com intervalo mínimo de 10 min entre reconciliações disparadas) e uma auditoria de 1 histórico a cada 30 s quando a fila está vazia.
+   - Incremental, verificação e reconciliação são **agendados antes de rodar**: uma falha espera a próxima janela (reconciliação: 5 min), e não a próxima volta.
+   - Erros temporários em voltas seguidas espaçam as tentativas: 5 s, 10 s, 20 s… até 5 min.
 4. Se não houver trabalho, dorme em fatias de 1 s, verificando o pedido de desligamento.
+
+As esperas pedidas pelo cliente do portal (ritmo, 429, *backoff*, intervalo de login) também dormem em fatias de 1 s **gravando o heartbeat**: uma reconciliação (~100 s no ritmo do portal) ou uma espera de 429 não fazem o coletor parecer morto.
 
 Todas as requisições passam pelo mesmo `PortalClient`, que tem o mesmo controle de ritmo. Como o trabalho é intercalado em lotes pequenos, **uma fila grande de detalhes não bloqueia o incremental**.
 
@@ -170,9 +174,9 @@ Todas as requisições passam pelo mesmo `PortalClient`, que tem o mesmo control
   - **o resto** com qualquer prioridade, em ordem de `pendente_desde` (a mais antiga primeiro).
   - Isso garante que mudanças recentes andem rápido **e** que nenhuma tarefa antiga fique esperando para sempre (sem *starvation*), já que a metade "por ordem de chegada" sempre avança.
 - Para cada tarefa: `GET` do detalhe **fora de qualquer transação**. Depois, numa transação, aplica as regras da seção 5 e remove a tarefa ou reagenda.
-- **Erros por tarefa** (404, detalhe inválido ou desatualizado): `tentativas + 1`, `proxima_tentativa_em = agora + min(2^tentativas × 30 s, 1 h)` e `ultimo_erro`. **Uma tarefa problemática não trava as outras.**
-- **Erros do portal** (rede, 5xx, 429, circuito aberto): o lote é interrompido e a tarefa permanece na fila sem perder tentativa. A falha é do portal, não da entrega.
-- Um 404 também é a **evidência de ausência** (6.6).
+- **Erros por tarefa** (404, detalhe inválido ou desatualizado, valor que o banco recusa): `tentativas + 1`, `proxima_tentativa_em = agora + min(2^tentativas × 30 s, 1 h)` e `ultimo_erro`. **Uma tarefa problemática não trava as outras.**
+- **Erros temporários** (rede, 5xx, 404 estranho) **também adiam a tarefa** antes de interromper o lote: não dá para saber se a falha é do portal inteiro ou só do detalhe daquela entrega, e sem o adiamento ela voltaria sempre à frente da fila e travaria todas as outras (achado da auditoria independente). Numa queda geral, o custo é pequeno: o *circuit breaker* abre depois de 5 falhas, e só essas poucas tarefas ganham *backoff*. Com o **circuito aberto**, nada é adiado.
+- Um 404 só vira **evidência de ausência** se a entrega já era suspeita (6.6); caso contrário, é tratado como erro da tarefa.
 
 ### 6.5 Verificação de integridade em três níveis
 A tela mostra cada nível **separadamente**, com horário e escopo. Nunca mostramos "Base = portal" como garantia absoluta.
@@ -188,9 +192,10 @@ A tela mostra cada nível **separadamente**, com horário e escopo. Nunca mostra
    - **faltando no portal** (vira suspeita de ausência, ver 6.6);
    - **repetidas no passe** (efeito esperado da paginação, só contadas).
    - Só é considerada **completa** se todas as páginas tiverem sucesso. Uma reconciliação incompleta não marca ausências e fica registrada como incompleta.
+   - Cada página tem até **3 tentativas** (além das 4 do cliente HTTP): com o portal falhando de propósito, perder um passe de ~62 páginas por causa de uma página desperdiçaria o orçamento.
 3. **Conteúdo:**
    - **Campos principais:** no mesmo passe da reconciliação, compara o `versao_hash` recebido com o gravado. As divergências são contadas e corrigidas pelas regras da seção 5. **Não custa nenhuma requisição a mais.**
-   - **Históricos:** uma **auditoria rotativa** busca 1 detalhe por volta do laço, sempre a entrega com o `historico_verificado_em` mais antigo, e compara o `historico_hash`. O orçamento é de cerca de 2 requisições por minuto, o que cobre a base inteira em cerca de 1 dia. **Isso não é uma prova completa:** a tela mostra a cobertura ("X% dos históricos verificados nas últimas 24 h").
+   - **Históricos:** uma **auditoria rotativa** busca 1 detalhe a cada 30 s quando a fila está vazia, sempre a entrega com o `historico_verificado_em` mais antigo, e compara o `historico_hash`. O orçamento é de cerca de 2 requisições por minuto, o que cobre a base inteira em cerca de 1 dia. **Isso não é uma prova completa:** a tela mostra a cobertura ("X de Y históricos conferidos com o portal nas últimas 24 h").
 
 Limitação documentada: sem um *snapshot* consistente na API, **não existe igualdade global garantida num instante**. O que oferecemos é convergência mais verificação contínua com escopo declarado.
 
@@ -198,7 +203,9 @@ Limitação documentada: sem um *snapshot* consistente na API, **não existe igu
 | Evidência | Estado |
 |---|---|
 | Entrega da base não vista num passe de identidade **completo** | `suspeita_ausencia_em = agora` e tarefa na fila (prioridade 1) para buscar o detalhe |
-| O detalhe responde **404** com corpo JSON de erro (e não 404 em HTML, nem erro de roteamento) | `ausente_desde = agora` (**ausência confirmada**). A entrega **nunca é apagada**. |
+| Entrega **já suspeita** e o detalhe responde **404 no formato de erro da API** (`{erro, mensagem}`; 404 em HTML ou outro JSON, como o de uma rota inexistente, não serve) | `ausente_desde = agora` (**ausência confirmada**). A entrega **nunca é apagada**. |
+| 404 sem suspeita prévia | Só adia a tarefa: um 404 isolado pode ser momentâneo |
+| O `total` da lista cai para menos da metade das entregas presentes na base | Resposta tratada como inválida: a página é pedida de novo e, se persistir, a reconciliação fica **incompleta** e não marca nada. Um único "portal vazio" não vira milhares de suspeitas |
 | O detalhe responde 200 | Limpa a suspeita (era só um efeito da paginação) e atualiza |
 | Entrega reaparece numa lista ou num detalhe | Limpa `suspeita_ausencia_em` e `ausente_desde` |
 | Reconciliação incompleta, falha do portal ou conta encerrada | **Nenhuma** marcação de ausência |
@@ -209,7 +216,8 @@ Na tela, entregas ausentes aparecem com uma marca e ficam fora da contagem de co
 - O token é renovado **antes de expirar** (quando faltam 30 s ou menos para o `expira_em`) e também ao receber 401 `token_expirado`. A requisição original é repetida **uma única vez**.
 - Se a renovação falhar, faz login de novo.
 - Login com 401 ou 403 por credenciais: **erro que exige intervenção humana**. A situação passa a `credenciais_invalidas` e novas tentativas acontecem **no máximo a cada 5 min**. Nunca há um laço de login.
-- Logins têm um intervalo mínimo de 30 s entre si.
+- Logins têm um intervalo mínimo de 30 s entre si. (Uma tentativa de login que falha por rede ou 5xx ainda pode ter até 4 tentativas internas, com *backoff*.)
+- **Um único cliente HTTP por processo:** reconectar ao banco não recria o cliente, então o intervalo de login, o *circuit breaker* e o ritmo continuam valendo.
 - **Identificação do cliente:** `X-RC-Client` vai com o valor do frontend (`portal-web/3.4.1`), que o portal exige; a nossa identificação honesta vai no `User-Agent` (`rotacerta-coletor/1.0`). Se o portal responder `400 cliente_nao_suportado` (nova versão do frontend), o coletor relê o JavaScript público do portal, extrai o novo identificador e tenta de novo, no máximo uma vez a cada 10 min.
 - O token, os cookies e a senha **nunca vão para os logs**.
 
@@ -231,11 +239,12 @@ Na tela, entregas ausentes aparecem com uma marca e ficam fora da contagem de co
 4. **Classes de erro:**
    - `ErroTemporario` (tentar de novo);
    - `ErroPermanente` (não tentar; registrar);
-   - `ErroIntervencao` (credenciais inválidas, conta encerrada: parar e mostrar o estado).
+   - `ErroIntervencao` (credenciais inválidas, identificador de cliente recusado sem solução: mostrar o estado e tentar de novo só a cada 5 min).
+   - `Interrompido` (parada pedida durante uma espera: a operação é abandonada antes de enviar a requisição; não conta como falha do portal).
 
 ### 6.9 Estado da conta
 - `liberado: false`: aguarda (`conta_nao_liberada`) consultando a cada 30 s.
-- `encerrado: true`: para de coletar (`acesso_encerrado`) e a tela continua servindo a base.
+- `encerrado: true`: para de coletar (`acesso_encerrado`) e a tela continua servindo a base. A conta é conferida só a cada 10 min (o acesso poderia ser reaberto), sem manter uma sessão viva.
 
 ### 6.10 Interrupções e transações
 - Nenhuma transação fica aberta durante uma requisição HTTP ou uma espera.
@@ -247,7 +256,7 @@ Na tela, entregas ausentes aparecem com uma marca e ficam fora da contagem de co
 - Interromper o processo **antes** do commit desfaz a transação, e o trabalho é refeito ao reiniciar (é idempotente). Interromper **depois** do commit: o progresso já está salvo.
 - Em ambos os casos não há perda, duplicidade, histórico pela metade nem avanço indevido.
 - Com o Postgres fora do ar, o coletor espera com *backoff* e reconecta. A web responde 503 com uma página amigável.
-- SIGTERM: termina a unidade atômica em andamento e sai.
+- SIGTERM: termina a unidade atômica em andamento e sai. Uma espera longa (429, limite, login) é **interrompida** antes de enviar a requisição, e o incremental e a reconciliação checam a parada entre páginas, então a saída cabe nos 20 s que o Docker concede.
 
 ## 7. Validação (Pydantic)
 
@@ -304,6 +313,7 @@ Também exibimos: última resposta OK **e** último ciclo concluído (separados)
 
 **Prazo de convergência esperado:**
 - mudança comum: até cerca de 1 minuto;
+- entrega **nova** que chegue malformada numa página do incremental (ignorada como item inválido): até a próxima reconciliação (30 min);
 - qualquer divergência detectável pela lista: até a próxima reconciliação (30 min);
 - divergência só no histórico, sem mudança de `atualizado_em`: até a auditoria rotativa alcançar aquela entrega.
 
@@ -315,7 +325,7 @@ Também exibimos: última resposta OK **e** último ciclo concluído (separados)
 
 ## 11. Segurança
 - Credenciais só no `.env`, que fica fora do Git. Existe um `.env.example` sem valores. O `.env` é preenchido pelo Rafael com o script `configurar-env.ps1`, que pede a senha sem mostrá-la.
-- Logs sem token, cookie ou senha (filtro no `logging` e nenhuma impressão de cabeçalhos).
+- Logs sem token, cookie ou senha: o código nunca imprime cabeçalhos nem corpos de autenticação, e o logger do `httpx` fica em `WARNING` (não loga URLs nem cabeçalhos). Um teste confere que o token não vaza nos eventos.
 - SQL sempre parametrizado. Jinja com escape automático.
 - Postgres sem porta publicada. A web publicada só em `127.0.0.1:8000`. Papel do banco só leitura para a web.
 - Versões das dependências fixadas (`requirements.txt` com `==`).
@@ -373,6 +383,7 @@ Os nomes abaixo são os dos testes que existem em `tests/` (conferidos com `grep
 | Credenciais fora do código | `.env` | revisão com `git log -p` e `git grep` antes do envio |
 | Logs visíveis | stdout e painel | `test_cabecalhos_identificam_a_aplicacao_e_nao_vazam_token` e demonstração |
 | README | `README.md` | revisão final |
+| Achados da auditoria independente | Fila não trava, savepoint por item, heartbeat nas esperas, parada, reconciliação resiliente, ausência em dois passos, cliente único | `test_detalhe_com_erro_temporario_nao_trava_a_fila`, `test_detalhe_que_o_banco_recusa_nao_trava_a_fila`, `test_item_que_o_banco_recusa_nao_trava_a_carga`, `test_total_zerado_numa_resposta_nao_gera_suspeitas`, `test_queda_persistente_do_total_nao_marca_ausencias`, `test_reconciliacao_repete_a_pagina_que_falhou`, `test_404_sem_suspeita_nao_marca_ausente`, `test_404_json_fora_do_formato_do_portal_nao_e_prova`, `test_codigo_vai_codificado_na_url`, `test_extras_aninhados_nao_mudam_o_hash`, `test_conflito_de_mesma_versao_e_prioritario_e_registrado`, `test_heartbeat_continua_durante_espera_do_portal`, `test_parada_interrompe_espera_do_portal`, `test_reconciliacao_que_falha_nao_repete_sem_pausa`, `test_falha_persistente_na_carga_espaca_as_tentativas`, `test_acesso_encerrado_consulta_o_portal_raramente` |
 
 ## Apêndice B: matriz de riscos
 

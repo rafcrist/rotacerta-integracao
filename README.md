@@ -51,7 +51,8 @@ A tela funciona desde o primeiro segundo e mostra o progresso da carga. **A prim
 ```powershell
 New-Item -ItemType Directory -Force dados_locais
 docker compose exec -T postgres pg_dump -U postgres -Fc -f /tmp/rotacerta.dump rotacerta
-docker compose cp postgres:/tmp/rotacerta.dump dados_locaisotacerta.dump
+docker compose cp postgres:/tmp/rotacerta.dump dados_locais
+otacerta.dump
 ```
 
 `dados_locais/` e `*.dump` estão no `.gitignore`: cópias de dados reais nunca vão para o repositório. (No PowerShell 5.1, não use `>` para isso: ele regrava a saída como texto e corrompe o arquivo.)
@@ -74,7 +75,7 @@ O portal falso aceita as mesmas credenciais do `.env`. Ele também tem rotas de 
 docker compose --profile testes run --rm testes
 ```
 
-Os testes rodam contra um PostgreSQL real (base `rotacerta_teste`, separada) e contra o portal falso em memória, com um relógio falso: uma "queda de 1 hora" roda em segundos. São **84 testes**, a maioria sobre falhas: 429 com e sem `Retry-After`, 500, manutenção, JSON quebrado, HTML com status 200, timeout, conexão caindo, token expirando, renovação recusada, credenciais inválidas, entrega nova no meio da paginação, resposta antiga chegando depois da nova, histórico corrigido sem mudança de horário, interrupção antes e depois do commit, reinício no meio da carga, queda longa do portal, entrega removida, banco fora do ar e tentativa de escrita pela web.
+Os testes rodam contra um PostgreSQL real (base `rotacerta_teste`, separada) e contra o portal falso em memória, com um relógio falso: uma "queda de 1 hora" roda em segundos. São **101 testes**, a maioria sobre falhas: 429 com e sem `Retry-After`, 500, manutenção, JSON quebrado, HTML com status 200, timeout, conexão caindo, token expirando, renovação recusada, credenciais inválidas, entrega nova no meio da paginação, resposta antiga chegando depois da nova, histórico corrigido sem mudança de horário, interrupção antes e depois do commit, reinício no meio da carga, queda longa do portal, entrega removida, banco fora do ar, tentativa de escrita pela web, e os casos achados numa auditoria independente do código (entrega problemática travando a fila, item que o banco recusa, "portal vazio" de uma resposta só, coletor parecendo morto durante esperas longas).
 
 ---
 
@@ -138,10 +139,11 @@ Tudo está em [`docs/NOTAS-PORTAL.md`](docs/NOTAS-PORTAL.md), separado em **conf
 ### Atualização contínua (a cada 30 s)
 - `atualizado_desde = marca d'água − 120 s` (sobreposição de segurança), em ordem `-atualizado_em`. Na ordem crescente, uma entrega alterada no meio da paginação poderia ser **pulada**; na decrescente o pior caso é repetir.
 - A marca d'água só avança depois que **todas** as páginas deram certo, nunca volta para trás, e é limitada ao relógio do portal + 5 min (um horário errado no futuro não a empurra).
-- Entregas alteradas entram na fila com **prioridade 0**. A fila serve metade do lote para as recentes e a outra metade para a mais antiga pendente, em ordem de chegada. Assim nenhuma tarefa fica esperando para sempre (*starvation*), e uma entrega problemática recebe *backoff* próprio (de 30 s até 1 h) sem travar as outras.
+- Entregas alteradas entram na fila com **prioridade 0**. A fila serve metade do lote para as recentes e a outra metade para a mais antiga pendente, em ordem de chegada. Assim nenhuma tarefa fica esperando para sempre (*starvation*).
+- Uma entrega problemática (detalhe com erro, inválido ou que o banco recusa) recebe *backoff* próprio, de 30 s até 1 h, **sem travar as outras**.
 
 ### Reconciliação (a cada 30 min, ou quando a contagem diverge duas vezes seguidas)
-Um passe completo pela lista que compara o **conjunto de códigos** e o **hash do conteúdo** de cada entrega com a base. O que estiver faltando é inserido; o que estiver diferente é corrigido.
+Um passe completo pela lista que compara o **conjunto de códigos** e o **hash do conteúdo** de cada entrega com a base. O que estiver faltando é inserido; o que estiver diferente é corrigido. Cada página tem até 3 tentativas: o portal falha de propósito, e perder o passe inteiro por uma página desperdiçaria o orçamento. Se mesmo assim falhar, a próxima tentativa é 5 min depois.
 
 ---
 
@@ -161,7 +163,8 @@ Um passe completo pela lista que compara o **conjunto de códigos** e o **hash d
 - A lista **nunca** apaga campos que só o detalhe traz.
 - O histórico é trocado **inteiro, numa transação**: ou fica o antigo completo, ou o novo completo. Um detalhe mais antigo que o histórico já gravado é descartado.
 - Um detalhe sem o campo `ocorrencias` é rejeitado (não apaga o histórico gravado). Já um histórico vazio (`[]`) é legítimo.
-- **Nada é apagado.** Uma entrega que some do portal vira *suspeita* depois de uma reconciliação **completa** e só é marcada *ausente* quando o detalhe responde **404 em JSON** (e não um 404 em HTML de um proxy). Mesmo assim ela continua na base, marcada na tela.
+- **Nada é apagado.** Uma entrega que some do portal vira *suspeita* depois de uma reconciliação **completa** e só é marcada *ausente* quando, **depois disso**, o detalhe responde **404 no formato de erro da API** (`{erro, mensagem}`; um 404 em HTML ou o JSON de uma rota inexistente não servem). Mesmo assim ela continua na base, marcada na tela.
+- Um `total` que despenca de uma vez (menos da metade das entregas da base) é tratado como resposta inválida: um único "portal vazio" não vira milhares de suspeitas.
 
 ---
 
@@ -169,7 +172,7 @@ Um passe completo pela lista que compara o **conjunto de códigos** e o **hash d
 
 - Login em `POST /auth/sessao`. O token dura cerca de 3 minutos e é **renovado antes de expirar** (faltando 30 s) por `POST /auth/renovar`, que usa o cookie de renovação.
 - Se mesmo assim chegar um `401 token_expirado`, o coletor renova e repete a requisição **uma vez**. Se a renovação for recusada, faz login de novo.
-- Logins têm intervalo mínimo de 30 s entre si: nunca há um laço de login.
+- Logins têm intervalo mínimo de 30 s entre si: nunca há um laço de login. Há um único cliente HTTP por processo: reconectar ao banco não zera esse intervalo nem o *circuit breaker*.
 - Credenciais inválidas viram o estado **"credenciais inválidas"** (intervenção humana), com nova tentativa no máximo a cada 5 min, para não bloquear a conta.
 - **Identificação:** o portal só aceita `X-RC-Client` com o identificador do próprio frontend, então o enviamos; a identificação honesta do coletor vai no `User-Agent`. Se o portal trocar de versão e passar a recusar o identificador, o coletor o relê no JavaScript público do portal (no máximo uma vez a cada 10 min).
 - Token, cookie e senha nunca vão para os logs.
@@ -196,7 +199,9 @@ Há uma hierarquia única, para que os mecanismos não briguem entre si:
 4. **Transações:** nenhuma transação fica aberta durante uma requisição HTTP. Cada unidade (página e checkpoint; detalhe, histórico e fila; marca d'água) é atômica. Matar o coletor a qualquer momento não deixa nada pela metade.
 5. **Banco fora do ar:** o coletor espera e reconecta. A web mostra uma página 503 amigável.
 6. **Erro inesperado no código:** vai para o log com o traceback e para o painel como evento de erro, e o laço tenta de novo em 30 s. Ele não é engolido em silêncio, e o coletor não morre.
-7. **Conta:** `liberado: false` faz o coletor aguardar; `encerrado: true` faz parar de coletar, e a tela continua servindo a base.
+7. **Falhas que se repetem:** voltas seguidas com erro espaçam as tentativas (5 s, 10 s, 20 s… até 5 min). Uma página sempre quebrada não vira uma requisição a cada 5 s.
+8. **Conta:** `liberado: false` faz o coletor aguardar; `encerrado: true` faz parar de coletar (a conta é conferida só a cada 10 min), e a tela continua servindo a base.
+9. **Esperas longas e parada:** toda espera do cliente (ritmo, 429, *backoff*) grava o heartbeat a cada segundo, então o painel não mostra "Coletor indisponível" com o coletor trabalhando. Um `docker compose stop` interrompe a espera antes de enviar a requisição.
 
 ---
 

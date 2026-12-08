@@ -46,8 +46,8 @@ Registro honesto, escrito durante o trabalho (e não reconstruído no fim). Ferr
    - *Correção:* enviar o identificador aceito no `X-RC-Client` (mantendo a nossa identificação no `User-Agent`), e redescobrir o valor no JavaScript público do portal se ele mudar de versão.
    - O portal falso agora exige o cabeçalho, e foram criados testes para a troca de versão e para o caso sem solução.
 4. **429 "evitáveis" com limite em balde.**
-   - A sonda sugeriu que o limite real é um balde de fichas, e não uma janela fixa. Modelei isso no portal falso e o teste de ritmo falhou com **76 respostas 429 em 278 requisições**.
-   - Instrumentei a sequência: o `Reset` vem em segundos inteiros, e o cliente esperava exatamente esse valor, ficando sempre no limite exato da reposição. Um arredondamento contrário gerava um 429 a cada três requisições.
+   - A sonda sugeriu que o limite real é um balde de fichas, e não uma janela fixa. A IA modelou isso no portal falso e o teste de ritmo falhou com **76 respostas 429 em 278 requisições**.
+   - A IA instrumentou a sequência: o `Reset` vem em segundos inteiros, e o cliente esperava exatamente esse valor, ficando sempre no limite exato da reposição. Um arredondamento contrário gerava um 429 a cada três requisições.
    - *Correção:* esperar `Reset + 0,5 s` quando o `Remaining` estiver na margem. O teste passou com zero 429, nos dois significados possíveis do `Reset`.
 
 5. **O coletor caiu na primeira execução completa em Docker (`TypeError`).**
@@ -59,6 +59,23 @@ Registro honesto, escrito durante o trabalho (e não reconstruído no fim). Ferr
 6. **Documentação citando testes que não existiam.**
    - A matriz de rastreabilidade da arquitetura tinha sido escrita antes do código, com nomes de testes planejados. Ao conferir com `grep`, 29 dos nomes citados não existiam (os testes existiam, com outros nomes, e alguns planejados viraram um só teste parametrizado).
    - *Correção:* a matriz foi reescrita com os nomes reais e conferida por script.
+
+## Auditoria independente (um segundo agente de IA revisando o código)
+
+A revisão crítica que eu pedi exigia uma auditoria independente antes do envio. Ela foi feita por uma instância separada da IA, sem acesso à conversa, só ao código, com a instrução de relatar apenas defeitos verificáveis, e apontou 12 achados. Para cada achado aceito, a IA **primeiro escreveu um teste que reproduzia o defeito e o viu falhar**, e só depois corrigiu. Os mais graves:
+
+1. **Uma entrega problemática travava a fila inteira.** Um 500 ou um 404 estranho só no detalhe de uma entrega fazia a tarefa voltar sempre à frente do lote: nenhum outro histórico era buscado, e as verificações nunca rodavam. O próprio código (escrito pela IA) tinha o comentário "ErroTemporario sobe e interrompe o lote": o comportamento era intencional, mas a consequência não tinha sido percebida. *Correção:* o erro temporário adia a tarefa antes de subir.
+2. **Um item que o banco recusa travava a página.** Um valor válido pelo contrato, mas fora da precisão da coluna (ex.: peso 1e15), desfazia a página inteira, e a carga ficava presa nela para sempre. *Correção:* *savepoint* por item.
+3. **O painel mostraria "Coletor indisponível" com o coletor trabalhando.** O heartbeat não era gravado durante as esperas do cliente HTTP nem durante a reconciliação (~100 s). *Correção:* toda espera do cliente grava o heartbeat a cada segundo.
+4. **Falhas sem pausa.** Uma reconciliação que falhava era refeita na volta seguinte: **50 reconciliações falhas em 30 min** simulados. Uma página da carga sempre inválida gerava **378 requisições em 30 min**. Com o acesso encerrado, **144 requisições por hora** só para conferir a conta. *Correção:* agendamento antes de rodar, *backoff* crescente no laço e consulta rara da conta encerrada. Os números vêm dos testes, antes e depois.
+5. **Ausência confirmada fácil demais.** Qualquer 404 em JSON marcava a entrega como ausente, mesmo sem a suspeita da reconciliação, ao contrário do que a documentação prometia.
+6. Menores: código sem codificação na URL, hash sensível a campos extras aninhados, cliente HTTP recriado a cada reconexão com o banco (zerando o intervalo de login e o *circuit breaker*), parada que não interrompia esperas longas, e trechos da documentação que não batiam com o código.
+
+**Achado que não foi corrigido, só documentado:** uma entrega **nova** que chegue malformada no incremental é ignorada, e a marca d'água passa por ela. Ela só entra na base na próxima reconciliação (até 30 min). Segurar a marca d'água por causa dela poderia travar o incremental para sempre se o item continuasse inválido. A escolha foi um atraso limitado e declarado.
+
+*Validação:* a suíte foi de 84 para 101 testes, todos passando, cada correção num commit separado. A pilha também foi testada em Docker derrubando o Postgres no meio: o coletor reconectou sozinho, sem novo login, sem 429 e sem erro inesperado.
+
+*Lição:* os meus testes cobriam bem as falhas **do portal inteiro** (queda, 429, manutenção), mas não as falhas **de uma entrega só**. Essas exigem outro tipo de pergunta: "o que acontece com as outras?".
 
 ## O que aprendi
 (a completar por mim, com as minhas palavras)
