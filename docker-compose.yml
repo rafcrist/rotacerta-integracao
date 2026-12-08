@@ -1,0 +1,90 @@
+# Sobe tudo com:  docker compose up --build
+# Base vazia:     docker compose down -v   (APAGA o volume do banco)  e depois  up --build
+# Portal falso:   RC_BASE_URL=http://portal_falso:8080 no .env  +  docker compose --profile falso up --build
+# Testes:         docker compose --profile testes run --rm testes
+name: rotacerta
+
+x-app: &app
+  build: .
+  image: rotacerta-app:local
+  restart: unless-stopped
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?defina POSTGRES_PASSWORD no .env}
+      RC_COLETOR_DB_PASSWORD: ${RC_COLETOR_DB_PASSWORD:?defina RC_COLETOR_DB_PASSWORD no .env}
+      RC_WEB_DB_PASSWORD: ${RC_WEB_DB_PASSWORD:?defina RC_WEB_DB_PASSWORD no .env}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./db/init:/docker-entrypoint-initdb.d:ro
+    # Sem "ports": o banco só é acessível dentro da rede do Compose.
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d rotacerta"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  coletor:
+    <<: *app
+    command: ["python", "-m", "app.coletor"]
+    environment:
+      DATABASE_URL: postgresql://rc_coletor:${RC_COLETOR_DB_PASSWORD}@postgres:5432/rotacerta
+      RC_BASE_URL: ${RC_BASE_URL:-https://rotacerta.solucoesterceirizadas.com.br}
+      RC_LOGIN: ${RC_LOGIN:?defina RC_LOGIN no .env}
+      RC_SENHA: ${RC_SENHA:?defina RC_SENHA no .env}
+      RC_INTERVALO_INCREMENTAL_S: ${RC_INTERVALO_INCREMENTAL_S:-30}
+      RC_SOBREPOSICAO_S: ${RC_SOBREPOSICAO_S:-120}
+      RC_INTERVALO_VERIFICACAO_S: ${RC_INTERVALO_VERIFICACAO_S:-300}
+      RC_INTERVALO_RECONCILIACAO_S: ${RC_INTERVALO_RECONCILIACAO_S:-1800}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    # Tempo para terminar a transação em andamento ao receber SIGTERM.
+    stop_grace_period: 20s
+
+  web:
+    <<: *app
+    command: ["uvicorn", "app.web.main:app", "--host", "0.0.0.0", "--port", "8000"]
+    environment:
+      # Papel somente leitura: a web nunca escreve e nunca fala com o portal.
+      DATABASE_URL: postgresql://rc_web:${RC_WEB_DB_PASSWORD}@postgres:5432/rotacerta
+    ports:
+      - "127.0.0.1:8000:8000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/healthz', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+
+  portal_falso:
+    <<: *app
+    profiles: ["falso"]
+    command: ["uvicorn", "--factory", "portal_falso.app:app_do_ambiente", "--host", "0.0.0.0", "--port", "8080"]
+    environment:
+      FALSO_SIMULACAO: "1"
+      FALSO_QUANTIDADE: "300"
+      FALSO_LOGIN: ${RC_LOGIN}
+      FALSO_SENHA: ${RC_SENHA}
+    ports:
+      - "127.0.0.1:8080:8080"
+
+  testes:
+    <<: *app
+    profiles: ["testes"]
+    restart: "no"
+    command: ["pytest"]
+    environment:
+      DATABASE_URL: postgresql://rc_coletor:${RC_COLETOR_DB_PASSWORD}@postgres:5432/rotacerta_teste
+      WEB_DATABASE_URL: postgresql://rc_web:${RC_WEB_DB_PASSWORD}@postgres:5432/rotacerta_teste
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+volumes:
+  pgdata:
