@@ -1,0 +1,15 @@
+# Segredos: nunca versionar
+.env
+*.env
+!.env.example
+
+# Python
+__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+.venv/
+
+# Dados locais (cópias do portal real nunca vão para o repositório)
+dados_locais/
+*.dump
