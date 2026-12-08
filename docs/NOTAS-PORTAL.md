@@ -61,4 +61,4 @@ Feita pelo navegador, com a sessão já logada, sem provocar falhas nem 429.
 | `ultima_ocorrencia.ocorrido_em` = `atualizado_em`? | Sim, em **50 de 50** entregas conferidas. |
 | Cabeçalho `Date` | Presente em todas as respostas (usado como relógio do portal). |
 
-**Consequência:** a primeira carga (cerca de 3100 requisições) leva **de 60 a 80 minutos** em ritmo responsável. A concorrência não ajudaria, porque o gargalo é o limite do portal e não a latência (cerca de 20 ms).
+**Consequência:** a primeira carga (cerca de 3100 requisições) leva **de 60 a 80 minutos** em ritmo responsável. A concorrência não ajudaria, porque o gargalo é o limite do portal e não a latência. *(Medido depois, na carga real: 1h53 no total, com ~0,8 s de latência média e ~39,5 req/min, ou seja, no teto do limite.)*

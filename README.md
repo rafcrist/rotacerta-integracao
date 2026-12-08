@@ -34,7 +34,7 @@ docker compose up --build
 - Painel de saúde: <http://127.0.0.1:8000/saude>.
 - Logs do coletor: `docker compose logs -f coletor`.
 
-A tela funciona desde o primeiro segundo e mostra o progresso da carga. **A primeira carga completa leva de 60 a 80 minutos**: são cerca de 3100 requisições e o portal sustenta cerca de 40 por minuto. Isso é proposital (ver [Limite de requisições](#limite-de-requisições)).
+A tela funciona desde o primeiro segundo e mostra o progresso da carga. **A primeira carga completa leva cerca de 2 horas** (medido em 08/12: 1h53). O portal sustenta cerca de 40 requisições por minuto, e o coletor divide esse orçamento entre a carga e o acompanhamento, que já roda durante ela. Isso é proposital: ver [Limite de requisições](#limite-de-requisições) e [Resultado da primeira carga real](#resultado-da-primeira-carga-real).
 
 ### Comandos do dia a dia
 
@@ -185,7 +185,7 @@ O objetivo é **não receber 429**, e não apenas tratá-lo.
 - O coletor lê `X-RateLimit-Remaining` e `X-RateLimit-Reset` de cada resposta. Quando restam 2 fichas ou menos, ele espera `Reset + 0,5 s`. A folga existe porque o `Reset` vem arredondado em segundos inteiros; sem ela, um teste com o limite em balde gerava 76 respostas 429 em 278 requisições, e com ela, zero.
 - Se ainda assim vier um 429, o coletor respeita o `Retry-After` (em segundos **ou** em data HTTP); na falta dele, usa o `Reset`; na falta dos dois, *backoff*. Tudo limitado a 120 s.
 - O painel mostra as requisições feitas, os 429 recebidos, a latência média e o ritmo observado.
-- **Concorrência foi descartada de propósito:** o gargalo é o limite do portal, não a latência (cerca de 20 ms). Paralelizar só geraria 429.
+- **Concorrência foi descartada de propósito:** o gargalo é o limite do portal, não a latência. Na carga real, a latência média ficou em ~0,8 s; mesmo assim, uma requisição por vez daria mais de 50 por minuto, acima das ~40 permitidas. A carga real rodou a 39,5 req/min, ou seja, no teto. Paralelizar só geraria 429.
 
 ## Falhas do portal
 
@@ -202,6 +202,37 @@ Há uma hierarquia única, para que os mecanismos não briguem entre si:
 7. **Falhas que se repetem:** voltas seguidas com erro espaçam as tentativas (5 s, 10 s, 20 s… até 5 min). Uma página sempre quebrada não vira uma requisição a cada 5 s.
 8. **Conta:** `liberado: false` faz o coletor aguardar; `encerrado: true` faz parar de coletar (a conta é conferida só a cada 10 min), e a tela continua servindo a base.
 9. **Esperas longas e parada:** toda espera do cliente (ritmo, 429, *backoff*) grava o heartbeat a cada segundo, então o painel não mostra "Coletor indisponível" com o coletor trabalhando. Um `docker compose stop` interrompe a espera antes de enviar a requisição.
+
+## Resultado da primeira carga real
+
+Primeira carga contra o portal real, com a base vazia, em 08/12/2026 (horário de Brasília). Os números foram tirados do banco e do painel `/saude`.
+
+| | |
+|---|---|
+| Início → fim (lista + todos os históricos) | 01:57 → ~03:50 (**~1h53**) |
+| Entregas | **3.094** (o portal tinha 3.051 na sonda e foi crescendo durante a carga) |
+| Ocorrências (históricos) | **15.711** |
+| Entregas sem histórico / histórico atrasado | **0 / 0** |
+| Códigos repetidos | **0** (a chave primária impede) |
+| Requisições ao portal | **4.548** (~39,5 por minuto) |
+| Respostas 429 | **0** |
+| Logins | **1** (as renovações do token usaram `/auth/renovar`) |
+| *Circuit breaker* | ficou fechado; 0 falhas seguidas no fim |
+| Latência média | ~0,8 s |
+
+**Falhas reais que apareceram e foram absorvidas sozinhas:**
+- 500, 502 e 503 aleatórios: centenas de novas tentativas dentro da requisição (os eventos são podados, então só os mais recentes ficaram guardados).
+- Em 4 casos, um detalhe falhou nas 4 tentativas. A volta foi interrompida, a tarefa voltou para a fila com espera e, depois, passou.
+- O token expirou várias vezes, e a sessão foi renovada sem novo login.
+
+**Por que levou mais que a estimativa de 60 a 80 min:** a estimativa contava só a carga (~3.150 requisições). Durante a carga, o coletor também roda o acompanhamento a cada 30 s, a contagem a cada 5 min, as reconciliações e as novas tentativas. Isso somou ~1.400 requisições a mais, todas dentro do mesmo limite de ~40 por minuto. É proposital: a base já fica atual enquanto a carga anda.
+
+**Verificações logo depois da carga (03:52):**
+- Identidade: 3.094 códigos no portal. Faltava 1 na base, uma entrega criada durante o passe, que já foi incorporada. Nenhum código da base ficou sem aparecer no portal.
+- Conteúdo: 0 entregas precisaram de correção.
+- Contagem por status: diferenças de ±1 aparecem quando uma entrega muda de status no meio da conferência, e somem na conferência seguinte. É a limitação descrita em ["A base é igual ao portal?"](#a-base-é-igual-ao-portal-verificação-em-3-níveis).
+
+Um backup da base ficou em `dados_locais/rotacerta.dump`, fora do Git (ver [Backup da base](#backup-da-base)).
 
 ---
 

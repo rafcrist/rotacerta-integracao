@@ -320,6 +320,7 @@ Também exibimos: última resposta OK **e** último ciclo concluído (separados)
 ## 10. Orçamento e desempenho
 - Primeira carga: cerca de 62 páginas de lista e cerca de 3051 detalhes, mais sessão e verificações, ou seja, aproximadamente **3150 requisições**.
 - A estimativa inicial (janela de ~10 s, 13 a 15 min) foi **corrigida pela sonda**: o limite sustentado é de ~40 req/min, então a primeira carga leva **de 60 a 80 min**. A tela continua funcional durante a carga, com progresso e ETA.
+- **Medido na carga real (08/12):** 1h53, 4.548 requisições (~39,5/min), 0 respostas 429. Ela passou de 30 min, mas a concorrência continua descartada: o ritmo já estava no teto do limite, então paralelizar não encurtaria a carga, só geraria 429. O tempo a mais em relação à estimativa vem do acompanhamento e das verificações, que dividem o mesmo orçamento durante a carga.
 - Medições feitas pelo próprio coletor e exibidas no painel: latência média, taxa efetiva, fila e ETA.
 - **Começamos sequenciais.** Só cogitamos concorrência se a carga real passar de 30 min. Ainda assim ela não aumentaria o limite, que é do portal: o ganho só vem quando a latência, e não o limite, for o gargalo.
 
