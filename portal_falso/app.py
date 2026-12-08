@@ -53,7 +53,8 @@ def _iso(instante: datetime) -> str:
 class Falha:
     tipo: str            # 429, 429_sem_retry, 500, 503_html, json_invalido, html_200, vazio,
                          # lento, item_invalido, detalhe_antigo, sem_ocorrencias, codigo_errado,
-                         # token_expirado, 404_html
+                         # token_expirado, 404_html, valor_gigante (passa no contrato, o banco
+                         # recusa), zerado (lista vazia com total 0: "portal vazio" falso)
     rota: str = ""       # prefixo do caminho (ex.: "/v2/entregas"); vazio = qualquer rota de dados
     vezes: int = 1
     segundos: float = 0  # para "lento"
@@ -365,6 +366,11 @@ def criar_app(relogio: Relogio | None = None, quantidade: int = 0, login: str = 
             fatia = []
         if falha and falha.tipo == "item_invalido" and fatia:
             fatia[0] = {**fatia[0], "atualizado_em": "ontem"}
+        if falha and falha.tipo == "valor_gigante" and fatia:
+            fatia[0] = {**fatia[0], "peso_kg": 1e15}
+        if falha and falha.tipo == "zerado":
+            return {"itens": [], "pagina": pagina, "por_pagina": por_pagina, "total": 0,
+                    "total_paginas": 0}
         return {"itens": fatia, "pagina": pagina, "por_pagina": por_pagina,
                 "total": total, "total_paginas": total_paginas}
 
@@ -383,6 +389,8 @@ def criar_app(relogio: Relogio | None = None, quantidade: int = 0, login: str = 
             corpo.pop("ocorrencias")
         if falha and falha.tipo == "codigo_errado":
             corpo["codigo_rastreio"] = "RCOUTRACOISA"
+        if falha and falha.tipo == "valor_gigante":
+            corpo["peso_kg"] = 1e15
         return corpo
 
     # ---------- arquivos públicos (de onde o identificador do cliente pode ser lido) ----------

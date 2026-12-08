@@ -15,6 +15,7 @@ from app import repositorio as repo
 from app.config import Config
 from app.modelos import EntregaDetalhe, EntregaResumo, PaginaEntregas, ValidationError
 from app.portal import (
+    ErroCircuitoAberto,
     ErroNaoEncontrado,
     ErroPermanente,
     ErroTemporario,
@@ -194,7 +195,9 @@ class Sincronizador:
         for tarefa in tarefas:
             if self.parar():
                 break
-            self._buscar_detalhe(tarefa.codigo)  # ErroTemporario sobe e interrompe o lote
+            # Um ErroTemporario sobe e interrompe o lote (o laço espera e tenta de novo), mas
+            # antes a tarefa é adiada (ver _buscar_detalhe): ela não volta à frente da fila.
+            self._buscar_detalhe(tarefa.codigo)
             feitas += 1
         return feitas
 
@@ -202,6 +205,14 @@ class Sincronizador:
         """Busca e grava um detalhe. Devolve se o histórico mudou (None = não aplicado)."""
         try:
             resposta = self.portal.detalhe(codigo)
+        except ErroCircuitoAberto:
+            raise  # o portal está fora: nada a ver com esta entrega
+        except ErroTemporario as erro:
+            # Pode ser só esta entrega (500 ou 404 estranho só no detalhe dela). Adiar com
+            # backoff próprio evita que ela fique sempre na frente e trave a fila inteira.
+            with self.conn.transaction():
+                self._adiar(codigo, str(erro), self.relogio.agora())
+            raise
         except ErroNaoEncontrado:
             repo.confirmar_ausencia(self.conn, codigo, self.relogio.agora())
             self.evento("aviso", "ausencia_confirmada",
@@ -224,7 +235,16 @@ class Sincronizador:
                 self._adiar(codigo, f"detalhe_invalido: {motivo}", agora)
             self.evento("aviso", "detalhe_invalido", f"{codigo}: {motivo}; histórico preservado")
             return None
-        resultado, mudou = repo.gravar_detalhe(self.conn, detalhe, resposta.dados, agora)
+        try:
+            resultado, mudou = repo.gravar_detalhe(self.conn, detalhe, resposta.dados, agora)
+        except psycopg.DataError as erro:
+            # Passou no contrato, mas o banco recusou (valor fora da precisão, caractere NUL...).
+            # A transação do detalhe foi desfeita inteira; a tarefa é adiada, as outras seguem.
+            motivo = f"recusado pelo banco: {type(erro).__name__}"
+            with self.conn.transaction():
+                self._adiar(codigo, motivo, agora)
+            self.evento("aviso", "detalhe_recusado_pelo_banco", f"{codigo}: {motivo}")
+            return None
         if resultado is repo.Resultado.ANTIGA:
             self.evento("aviso", "detalhe_desatualizado",
                         f"{codigo}: detalhe mais antigo que a versão conhecida; "

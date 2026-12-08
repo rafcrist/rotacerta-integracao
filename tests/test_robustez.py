@@ -1,0 +1,81 @@
+"""Casos achados na auditoria independente (08/12): cada teste reproduz um defeito real
+antes da correção. Ver USO-DA-IA.md."""
+
+
+import pytest
+
+from app import repositorio as repo
+from app.portal import ErroTemporario
+
+
+def _so_lista(amb) -> None:
+    """Carga inicial só da lista: os históricos ficam todos na fila."""
+    while not amb.sync.passo_carga():
+        pass
+
+
+def _primeira_da_fila(amb) -> str:
+    return repo.proximas_tarefas(amb.conn, 1, amb.relogio.agora())[0].codigo
+
+
+def _drenar(amb, voltas: int = 400) -> None:
+    """Processa a fila como o coletor faria: um erro temporário interrompe o lote, e o laço
+    tenta de novo depois (o relógio falso anda com as esperas)."""
+    for _ in range(voltas):
+        try:
+            if amb.sync.processar_fila(10) == 0 and not amb.contar(
+                    "SELECT count(*) FROM fila_historico WHERE proxima_tentativa_em <= %s",
+                    amb.relogio.agora()):
+                return
+        except ErroTemporario:
+            amb.relogio.avancar(5)
+
+
+# ---------- achado 1: uma entrega problemática não pode travar a fila ----------
+@pytest.mark.parametrize("tipo", ["500", "404_html"])
+def test_detalhe_com_erro_temporario_nao_trava_a_fila(ambiente, tipo):
+    amb = ambiente(quantidade=30)
+    _so_lista(amb)
+    ruim = _primeira_da_fila(amb)
+    amb.falha(tipo, rota=f"/v2/entregas/{ruim}", vezes=10_000)
+    _drenar(amb)
+    sem_historico = amb.contar("SELECT count(*) FROM entregas WHERE historico_versao IS NULL "
+                               "AND codigo_rastreio <> %s", ruim)
+    assert sem_historico == 0, "as outras 29 entregas ficaram presas atrás da problemática"
+    tarefa = amb.conn.execute("SELECT tentativas, ultimo_erro FROM fila_historico "
+                              "WHERE codigo_rastreio=%s", (ruim,)).fetchone()
+    assert tarefa is not None and tarefa[0] >= 1  # continua na fila, com backoff próprio
+
+
+def test_detalhe_que_o_banco_recusa_nao_trava_a_fila(ambiente):
+    amb = ambiente(quantidade=30)
+    _so_lista(amb)
+    ruim = _primeira_da_fila(amb)
+    amb.falha("valor_gigante", rota=f"/v2/entregas/{ruim}", vezes=10_000)
+    _drenar(amb)
+    assert amb.contar("SELECT count(*) FROM entregas WHERE historico_versao IS NULL "
+                      "AND codigo_rastreio <> %s", ruim) == 0
+    erro = amb.conn.execute("SELECT ultimo_erro FROM fila_historico WHERE codigo_rastreio=%s",
+                            (ruim,)).fetchone()
+    assert erro and "banco" in erro[0]
+
+
+# ---------- achado 2: um item que o Postgres recusa não pode travar a página ----------
+
+
+# ---------- achado 5: um "portal vazio" de uma resposta só não vira 3000 suspeitas ----------
+
+
+# ---------- reconciliação longa sobrevive a falhas esporádicas de uma página ----------
+
+
+# ---------- achado 9: 404 só confirma ausência de quem já era suspeito ----------
+
+
+# ---------- achado 8: o código vai codificado na URL ----------
+
+
+# ---------- achado 10: campos extras dentro de destinatario/origem não mudam a versão ----------
+
+
+# ---------- achado 12a: conflito de mesma versão vai como prioridade e gera evento ----------
