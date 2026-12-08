@@ -34,6 +34,7 @@ ESPERA_APOS_ERRO_S = 5           # dobra a cada volta seguida com erro...
 ESPERA_MAXIMA_APOS_ERROS_S = 300  # ...até 5 min (uma página sempre quebrada não vira martelada)
 REPETIR_RECONCILIACAO_APOS_FALHA_S = 300
 ESPERA_CONTA_NAO_LIBERADA_S = 30
+ESPERA_ACESSO_ENCERRADO_S = 600  # a base segue na tela; só confere se o acesso foi reaberto
 ESPERA_ERRO_INESPERADO_S = 30
 
 
@@ -88,7 +89,9 @@ class Coletor:
 
         if agora >= self.agenda.conta:
             self.situacao_conta = self.sync.verificar_conta()
-            espera = cfg.intervalo_conta_s if self.situacao_conta == "ok" else ESPERA_CONTA_NAO_LIBERADA_S
+            espera = {"ok": cfg.intervalo_conta_s,
+                      "acesso_encerrado": ESPERA_ACESSO_ENCERRADO_S}.get(
+                          self.situacao_conta, ESPERA_CONTA_NAO_LIBERADA_S)
             self.agenda.conta = agora + espera
         if self.situacao_conta != "ok":
             self._heartbeat(self.situacao_conta)
@@ -190,22 +193,22 @@ class _Parada:
     coletor: Coletor | None = None
 
 
-def _rodar(conn: psycopg.Connection, cfg: configuracao.Config, relogio: Relogio) -> None:
+def _rodar(conn: psycopg.Connection, cfg: configuracao.Config, relogio: Relogio,
+           portal: PortalClient, avisos: list[Sincronizador]) -> None:
     aplicar_esquema(conn)
-    eventos: list[Sincronizador] = []  # o portal avisa eventos ao sincronizador criado abaixo
-    portal = PortalClient(
-        cfg.base_url, cfg.login, cfg.senha, relogio, cliente_id=cfg.cliente_id,
-        timeout_conexao_s=cfg.timeout_conexao_s, timeout_leitura_s=cfg.timeout_leitura_s,
-        ao_evento=lambda nivel, tipo, msg: eventos[0].evento(nivel, tipo, msg))
     sync = Sincronizador(conn, portal, relogio, cfg, parar=lambda: _Parada.pedida)
-    eventos.append(sync)
+    avisos[:] = [sync]  # o portal passa a avisar eventos a este sincronizador (conexão nova)
     repo.atualizar_estado(conn, iniciado_em=relogio.agora())
     _Parada.coletor = Coletor(sync, relogio)
     _Parada.coletor.parar = _Parada.pedida
-    try:
-        _Parada.coletor.executar()
-    finally:
-        portal.fechar()
+    _Parada.coletor.executar()
+
+
+def _avisar(avisos: list[Sincronizador], nivel: str, tipo: str, mensagem: str) -> None:
+    if avisos:
+        avisos[0].evento(nivel, tipo, mensagem)
+    else:
+        log.info("%s: %s", tipo, mensagem)
 
 
 def main() -> None:
@@ -224,17 +227,28 @@ def main() -> None:
     signal.signal(signal.SIGTERM, pedir_parada)
     signal.signal(signal.SIGINT, pedir_parada)
 
-    while not _Parada.pedida:
-        conn = conectar_com_espera(cfg.database_url, relogio, parar=lambda: _Parada.pedida)
-        try:
-            _rodar(conn, cfg, relogio)
-            return
-        except psycopg.OperationalError:
-            # O estado está todo no banco: ao reconectar, o trabalho continua de onde parou.
-            log.exception("conexão com o banco perdida; reconectando")
-            relogio.dormir(3)
-        finally:
-            conn.close()
+    # UM cliente do portal para a vida toda do processo: reconectar ao banco não pode zerar o
+    # intervalo mínimo entre logins, o estado do circuit breaker nem o ritmo das requisições.
+    avisos: list[Sincronizador] = []
+    portal = PortalClient(
+        cfg.base_url, cfg.login, cfg.senha, relogio, cliente_id=cfg.cliente_id,
+        timeout_conexao_s=cfg.timeout_conexao_s, timeout_leitura_s=cfg.timeout_leitura_s,
+        ao_evento=lambda nivel, tipo, msg: _avisar(avisos, nivel, tipo, msg))
+    try:
+        while not _Parada.pedida:
+            conn = conectar_com_espera(cfg.database_url, relogio, parar=lambda: _Parada.pedida)
+            try:
+                _rodar(conn, cfg, relogio, portal, avisos)
+                return
+            except psycopg.OperationalError:
+                # O estado está todo no banco: ao reconectar, o trabalho continua de onde parou.
+                log.exception("conexão com o banco perdida; reconectando")
+                avisos.clear()
+                relogio.dormir(3)
+            finally:
+                conn.close()
+    finally:
+        portal.fechar()
 
 
 if __name__ == "__main__":

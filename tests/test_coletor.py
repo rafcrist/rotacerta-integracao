@@ -130,3 +130,18 @@ def test_falha_persistente_na_carga_espaca_as_tentativas(ambiente, relogio):
     feitas = amb.mundo.contagem_requisicoes - antes
     assert feitas < 40, feitas
     assert repo.estado(amb.conn)["fase"] == "carga_inicial"  # nada avançou sem dados
+
+
+def test_acesso_encerrado_consulta_o_portal_raramente(ambiente, relogio):
+    """Depois do fim do acesso, a tela segue com a base; o coletor só confere a conta de vez em
+    quando (o acesso poderia ser reaberto), sem manter uma sessão viva a cada 30 s."""
+    amb = ambiente(quantidade=20)
+    coletor = Coletor(amb.sync, relogio)
+    _rodar(coletor, relogio, 300)
+    amb.mundo.encerrado = True
+    coletor.agenda.conta = 0  # a próxima volta confere a conta
+    antes = amb.mundo.contagem_requisicoes
+    _rodar(coletor, relogio, 3600)
+    assert amb.mundo.contagem_requisicoes - antes <= 12
+    coletor.volta()
+    assert repo.estado(amb.conn)["situacao_coletor"] == "acesso_encerrado"
