@@ -47,3 +47,18 @@ Traz os mesmos campos da lista e mais **`ocorrencias`**: o histórico completo, 
 - No acompanhamento, consultar `atualizado_desde = (última atualização vista − margem de segurança)` e buscar o detalhe só das entregas que voltarem nessa consulta.
 - Ordenar a primeira carga por `-criado_em` (estável): entregas novas entram no topo, o que só gera repetições, nunca buracos. O upsert resolve as repetições.
 - Renovar o token antes de expirar ou ao receber `401 token_expirado`. Se a renovação falhar, fazer login de novo com as credenciais do `.env`.
+
+## Sonda conservadora (08/12/2026, por volta da 0h; cerca de 20 requisições espaçadas)
+Feita pelo navegador, com a sessão já logada, sem provocar falhas nem 429.
+
+| Pergunta | Resultado |
+|---|---|
+| `X-RC-Client` é exigido? | **Sim.** Sem o cabeçalho, ou com um valor próprio (`rotacerta-coletor/1.0`), a API responde `400 {"erro":"cliente_nao_suportado"}`. Só o identificador do frontend (`portal-web/3.4.1`, que aparece no JavaScript público) é aceito. Essa resposta não traz cabeçalhos de limite. |
+| Como é o limite? | Com requisições a cada ~1,5 s, o `X-RateLimit-Remaining` ficou **sempre em 39** e o `Reset` em 2. Antes, numa sequência rápida, apareceram `Remaining` 39 → 38 → 36 com `Reset` 2 → 3 → 6. O comportamento é de **balde de fichas** (40 fichas, reposição de ~1 a cada 1,5 s), ou seja, **~40 requisições/min sustentadas**. (Inferência por observação, não confirmada.) |
+| Renovação conta no limite? | A resposta de `/auth/renovar` **não** traz cabeçalhos `X-RateLimit-*`. |
+| Instabilidade | **2 de 6** requisições comuns deram **HTTP 500** sem motivo aparente: o portal falha de propósito. |
+| `atualizado_desde` | Aceita `2026-12-08T02:03:50.000Z` e `2026-12-07T23:03:50-03:00` (mesmo resultado). **Inclui** o próprio instante (`>=`). |
+| `ultima_ocorrencia.ocorrido_em` = `atualizado_em`? | Sim, em **50 de 50** entregas conferidas. |
+| Cabeçalho `Date` | Presente em todas as respostas (usado como relógio do portal). |
+
+**Consequência:** a primeira carga (cerca de 3100 requisições) leva **de 60 a 80 minutos** em ritmo responsável. A concorrência não ajudaria, porque o gargalo é o limite do portal e não a latência (cerca de 20 ms).

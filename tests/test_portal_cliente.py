@@ -194,3 +194,35 @@ def test_renovacao_ok_nao_fecha_circuito_se_dados_continuam_fora(ambiente_sem_ba
     dados = [c for c in amb.transporte.caminhos[antes:] if "/v2/entregas" in c]
     assert len(dados) == 1
     assert amb.portal.metricas.circuito == "aberto"
+
+
+def test_portal_exige_cliente_conhecido_e_redescobre_quando_muda(ambiente_sem_banco):
+    """Achado da sonda no portal real: X-RC-Client desconhecido -> 400 cliente_nao_suportado."""
+    amb = ambiente_sem_banco(quantidade=2)
+    assert amb.portal.listar().dados["total"] == 2
+    amb.test_client.post("/_controle/cliente", params={"versao": "portal-web/3.5.0"})
+    assert amb.portal.listar().dados["total"] == 2  # leu a nova versão no JS público e seguiu
+    assert any(e[1] == "cliente_atualizado" for e in amb.eventos)
+
+
+def test_cliente_nao_suportado_sem_solucao_pede_intervencao(ambiente_sem_banco):
+    amb = ambiente_sem_banco(quantidade=1)
+    amb.portal.listar()
+    amb.mundo.cliente_aceito = "app-movel/1.0"  # nenhum "portal-web/..." no JS público
+    amb.portal._http.headers["X-RC-Client"] = "portal-web/0.0.1"
+    with pytest.raises(ErroIntervencao):
+        amb.portal.listar()
+
+
+@pytest.mark.parametrize("reset_ate_cheio", [False, True])
+def test_ritmo_sem_429_com_limite_em_balde(ambiente_sem_banco, relogio, reset_ate_cheio):
+    """O limite real parece um balde de 40 fichas que repõe ~1 a cada 1,5 s (sonda de 08/12).
+    Qualquer que seja o significado do Reset, o cliente não deve tomar 429."""
+    amb = ambiente_sem_banco(quantidade=1, modo_limite="balde", reposicao_s=1.5,
+                             reset_ate_cheio=reset_ate_cheio)
+    inicio = relogio.monotonico()
+    for _ in range(200):
+        amb.portal.listar()
+    assert amb.mundo.contagem_429 == 0
+    taxa = 200 / (relogio.monotonico() - inicio)
+    assert taxa <= 1 / 1.5 * 1.6  # perto da taxa sustentada do balde (fichas iniciais ajudam)

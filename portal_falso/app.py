@@ -69,6 +69,14 @@ class Mundo:
     janela_s: int = 10
     liberado: bool = True
     encerrado: bool = False
+    cliente_aceito: str = "portal-web/3.4.1"  # o portal real exige X-RC-Client conhecido
+    # "janela" = 40 por janela fixa de 10 s; "balde" = token bucket (40 fichas, repõe
+    # 1 a cada `reposicao_s`), que é o que a sonda sugere para o portal real.
+    modo_limite: str = "janela"
+    reposicao_s: float = 1.5
+    reset_ate_cheio: bool = False  # balde: Reset = até a próxima ficha (False) ou até encher (True)
+    fichas: float = 40.0
+    ultima_reposicao: float = 0.0
     entregas: dict[str, dict[str, Any]] = field(default_factory=dict)
     versoes_antigas: dict[str, dict[str, Any]] = field(default_factory=dict)
     tokens: dict[str, float] = field(default_factory=dict)      # token -> expira (monotônico)
@@ -192,7 +200,7 @@ def criar_app(relogio: Relogio | None = None, quantidade: int = 0, login: str = 
               **opcoes: Any) -> FastAPI:
     mundo = Mundo(relogio=relogio or Relogio(), login=login, senha=senha,
                   aleatorio=random.Random(semente), **opcoes)
-    mundo.janela_inicio = mundo.relogio.monotonico()
+    mundo.janela_inicio = mundo.ultima_reposicao = mundo.relogio.monotonico()
     mundo.popular(quantidade)
 
     @asynccontextmanager
@@ -211,19 +219,34 @@ def criar_app(relogio: Relogio | None = None, quantidade: int = 0, login: str = 
     @app.middleware("http")
     async def limite_e_falhas(request: Request, call_next):
         caminho = request.url.path
-        if caminho.startswith("/_controle"):
+        if not caminho.startswith("/api/_"):  # controles e arquivos estáticos
             return await call_next(request)
         mundo.contagem_requisicoes += 1
+        if request.headers.get("x-rc-client") != mundo.cliente_aceito:
+            return erro(400, "cliente_nao_suportado", "Cliente não suportado.")
         agora = mundo.relogio.monotonico()
-        if agora - mundo.janela_inicio >= mundo.janela_s:
-            mundo.janela_inicio, mundo.janela_usadas = agora, 0
-        mundo.janela_usadas += 1
-        reset = max(1, int(mundo.janela_inicio + mundo.janela_s - agora + 0.999))
+        if mundo.modo_limite == "balde":
+            mundo.fichas = min(mundo.limite, mundo.fichas
+                               + (agora - mundo.ultima_reposicao) / mundo.reposicao_s)
+            mundo.ultima_reposicao = agora
+            excedeu = mundo.fichas < 1
+            if not excedeu:
+                mundo.fichas -= 1
+            faltam = (mundo.limite - mundo.fichas) if mundo.reset_ate_cheio else (1 - mundo.fichas % 1)
+            reset = max(1, int(faltam * mundo.reposicao_s + 0.999))
+            restante = int(mundo.fichas)
+        else:
+            if agora - mundo.janela_inicio >= mundo.janela_s:
+                mundo.janela_inicio, mundo.janela_usadas = agora, 0
+            mundo.janela_usadas += 1
+            reset = max(1, int(mundo.janela_inicio + mundo.janela_s - agora + 0.999))
+            restante = max(0, mundo.limite - mundo.janela_usadas)
+            excedeu = mundo.janela_usadas > mundo.limite
         cab = {"X-RateLimit-Limit": str(mundo.limite),
-               "X-RateLimit-Remaining": str(max(0, mundo.limite - mundo.janela_usadas)),
+               "X-RateLimit-Remaining": str(restante),
                "X-RateLimit-Reset": str(reset),
                "Date": format_datetime(mundo.relogio.agora().astimezone(UTC), usegmt=True)}
-        if mundo.janela_usadas > mundo.limite:
+        if excedeu:
             mundo.contagem_429 += 1
             return erro(429, "limite_excedido", "Muitas requisições", {**cab, "Retry-After": str(reset)})
 
@@ -362,7 +385,22 @@ def criar_app(relogio: Relogio | None = None, quantidade: int = 0, login: str = 
             corpo["codigo_rastreio"] = "RCOUTRACOISA"
         return corpo
 
+    # ---------- arquivos públicos (de onde o identificador do cliente pode ser lido) ----------
+    @app.get("/")
+    async def pagina_inicial():
+        return HTMLResponse('<html><head><script type="module" src="/assets/index-falso.js">'
+                            '</script></head><body><div id="root"></div></body></html>')
+
+    @app.get("/assets/index-falso.js")
+    async def javascript():
+        return Response(f'const HN="{mundo.cliente_aceito}";', media_type="text/javascript")
+
     # ---------- controles (só no portal falso) ----------
+    @app.post("/_controle/cliente")
+    async def controle_cliente(versao: str):
+        mundo.cliente_aceito = versao
+        return {"cliente_aceito": versao}
+
     @app.post("/_controle/falha")
     async def controle_falha(request: Request):
         corpo = await request.json()

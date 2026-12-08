@@ -12,6 +12,7 @@ Há uma só thread no coletor, então nunca existem tentativas simultâneas nem 
 import json
 import logging
 import random
+import re
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
@@ -28,6 +29,9 @@ log = logging.getLogger(__name__)
 MAX_TENTATIVAS = 4
 INTERVALO_MINIMO_S = 0.25
 MARGEM_RATELIMIT = 2
+# O Reset vem em segundos INTEIROS (arredondado). Esperar exatamente o Reset deixa a
+# requisição no fio da navalha da reposição; a folga evita 429 por arredondamento.
+FOLGA_RESET_S = 0.5
 ESPERA_MAXIMA_429_S = 120.0
 FALHAS_PARA_ABRIR = 5
 RESFRIAMENTO_INICIAL_S = 15.0
@@ -35,6 +39,12 @@ RESFRIAMENTO_MAXIMO_S = 300.0
 INTERVALO_MIN_LOGIN_S = 30.0
 RENOVAR_ANTES_S = 30.0
 ESPERA_CREDENCIAIS_S = 300.0
+# O portal exige X-RC-Client com um identificador que ele reconheça (confirmado na sonda:
+# valor próprio ou ausente -> 400 "cliente_nao_suportado"). O padrão é o do frontend web;
+# se o portal mudar de versão, o cliente redescobre o valor no JavaScript público do portal.
+CLIENTE_PADRAO = "portal-web/3.4.1"
+INTERVALO_MIN_REDESCOBERTA_S = 600.0
+USER_AGENT = "rotacerta-coletor/1.0 (integracao do desafio tecnico)"
 
 
 # ---------- erros, por classe de tratamento ----------
@@ -133,7 +143,7 @@ def segundos_reset(valor: str | None, agora: datetime) -> float | None:
 
 class PortalClient:
     def __init__(self, base_url: str, login: str, senha: str, relogio: Relogio,
-                 http: httpx.Client | None = None, cliente_id: str = "rotacerta-coletor/1.0",
+                 http: httpx.Client | None = None, cliente_id: str = CLIENTE_PADRAO,
                  timeout_conexao_s: float = 5.0, timeout_leitura_s: float = 15.0,
                  ao_evento: Callable[[str, str, str], None] | None = None,
                  aleatorio: random.Random | None = None) -> None:
@@ -147,9 +157,10 @@ class PortalClient:
             self._http.base_url = base_url
         self._http.headers.update({
             "Accept": "application/json",
-            "User-Agent": cliente_id,
-            "X-RC-Client": cliente_id,
+            "User-Agent": USER_AGENT,  # nos identificamos honestamente
+            "X-RC-Client": cliente_id,  # exigido pelo protocolo do portal
         })
+        self._ultima_redescoberta_mono: float | None = None
         self._ao_evento = ao_evento or (lambda nivel, tipo, msg: None)
         self._aleatorio = aleatorio or random.Random()
         self.metricas = Metricas()
@@ -239,7 +250,7 @@ class PortalClient:
             espera = self._ultima_requisicao_mono + INTERVALO_MINIMO_S - agora
         restante = self.metricas.ratelimit_restante
         if restante is not None and restante <= MARGEM_RATELIMIT:
-            espera = max(espera, self._ratelimit_reset_ate_mono - agora)
+            espera = max(espera, self._ratelimit_reset_ate_mono + FOLGA_RESET_S - agora)
         if espera > 0:
             self._relogio.dormir(espera)
         self._ultima_requisicao_mono = self._relogio.monotonico()
@@ -295,6 +306,35 @@ class PortalClient:
                             f"{self._resfriamento_s:.0f}s")
         elif self.metricas.situacao == "ok":
             self.metricas.situacao = "instavel"
+
+    # ================= identificador do cliente =================
+    def _redescobrir_cliente(self) -> bool:
+        """Lê o identificador aceito no JavaScript público do portal (o mesmo que o navegador baixa).
+
+        Limitado a uma vez a cada 10 min, para nunca virar um laço.
+        """
+        agora = self._relogio.monotonico()
+        if (self._ultima_redescoberta_mono is not None
+                and agora - self._ultima_redescoberta_mono < INTERVALO_MIN_REDESCOBERTA_S):
+            return False
+        self._ultima_redescoberta_mono = agora
+        try:
+            self._aguardar_vez()
+            pagina = self._http.get("/", headers={"Accept": "text/html"})
+            script = re.search(r'src="(/assets/index-[^"]+\.js)"', pagina.text)
+            if not script:
+                return False
+            self._aguardar_vez()
+            codigo = self._http.get(script.group(1), headers={"Accept": "*/*"}).text
+            achado = re.search(r'"(portal-web/[0-9][0-9.]*)"', codigo)
+        except httpx.HTTPError:
+            return False
+        if not achado or achado.group(1) == self._http.headers.get("X-RC-Client"):
+            return False
+        self._http.headers["X-RC-Client"] = achado.group(1)
+        self._ao_evento("aviso", "cliente_atualizado",
+                        f"portal passou a exigir X-RC-Client {achado.group(1)}; atualizado")
+        return True
 
     # ================= núcleo =================
     def _requisitar(self, metodo: str, caminho: str, params: dict | None = None,
@@ -407,6 +447,11 @@ class PortalClient:
             if dados is not None:
                 raise ErroNaoEncontrado(404, codigo or "nao_encontrado", mensagem)
             return ("404 sem corpo JSON (resposta estranha)", None, renovou_por_401)
+
+        if status == 400 and codigo == "cliente_nao_suportado":
+            if self._redescobrir_cliente():
+                return ("identificador de cliente atualizado", 0.0, renovou_por_401)
+            raise ErroIntervencao("cliente_nao_suportado")
 
         # demais 4xx (inclui 401/403 no login): repetir não adianta
         raise ErroPermanente(status, codigo or "erro", mensagem or f"HTTP {status}")

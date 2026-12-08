@@ -39,5 +39,16 @@ Registro honesto, escrito durante o trabalho (e não reconstruído no fim). Ferr
    - Investigando, a causa era o próprio teste: ele alterava entregas sorteadas, mas só 34 eram distintas, então o incremental tinha uma página só e a "página 2 com falha" nunca era pedida.
    - O teste foi corrigido para alterar 60 entregas distintas. O código estava certo; o teste é que dava uma falsa segurança.
 
+3. **O coletor seria recusado pelo portal real: `X-RC-Client`.**
+   - A IA tinha decidido enviar um identificador próprio, honesto (`rotacerta-coletor/1.0`), e o portal falso aceitava qualquer valor.
+   - A sonda no portal real mostrou `400 cliente_nao_suportado` para qualquer valor diferente do frontend. **Todos os testes passavam, e a aplicação não funcionaria de verdade.**
+   - *Lição:* o portal falso só testa o que a gente modela nele.
+   - *Correção:* enviar o identificador aceito no `X-RC-Client` (mantendo a nossa identificação no `User-Agent`), e redescobrir o valor no JavaScript público do portal se ele mudar de versão.
+   - O portal falso agora exige o cabeçalho, e foram criados testes para a troca de versão e para o caso sem solução.
+4. **429 "evitáveis" com limite em balde.**
+   - A sonda sugeriu que o limite real é um balde de fichas, e não uma janela fixa. Modelei isso no portal falso e o teste de ritmo falhou com **76 respostas 429 em 278 requisições**.
+   - Instrumentei a sequência: o `Reset` vem em segundos inteiros, e o cliente esperava exatamente esse valor, ficando sempre no limite exato da reposição. Um arredondamento contrário gerava um 429 a cada três requisições.
+   - *Correção:* esperar `Reset + 0,5 s` quando o `Remaining` estiver na margem. O teste passou com zero 429, nos dois significados possíveis do `Reset`.
+
 ## O que aprendi
 (a completar por mim, com as minhas palavras)
