@@ -118,6 +118,10 @@ class Sincronizador:
                 continue
             if contagem is not None:
                 contagem[resultado.value] = contagem.get(resultado.value, 0) + 1
+            if resultado is repo.Resultado.CONFLITO:
+                repo.registrar_evento(self.conn, agora, "aviso", "conflito_mesma_versao",
+                                      f"{entrega.codigo_rastreio}: mesmo atualizado_em com conteúdo "
+                                      "diferente; aceita a leitura mais recente e o detalhe confirma")
             if resultado is repo.Resultado.ANTIGA:
                 repo.registrar_evento(self.conn, agora, "aviso", "resposta_antiga",
                                       f"{entrega.codigo_rastreio}: lista trouxe versão mais antiga "

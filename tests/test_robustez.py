@@ -1,11 +1,14 @@
 """Casos achados na auditoria independente (08/12): cada teste reproduz um defeito real
 antes da correção. Ver USO-DA-IA.md."""
 
+import json
 
+import httpx
 import pytest
 
 from app import repositorio as repo
-from app.portal import ErroTemporario
+from app.modelos import EntregaResumo, hash_versao
+from app.portal import ErroTemporario, PortalClient
 from tests.conftest import base_igual_ao_portal
 
 
@@ -124,9 +127,49 @@ def test_404_json_fora_do_formato_do_portal_nao_e_prova(ambiente_sem_banco):
 
 
 # ---------- achado 8: o código vai codificado na URL ----------
+def test_codigo_vai_codificado_na_url(relogio):
+    caminhos: list[bytes] = []
+
+    def responder(request: httpx.Request) -> httpx.Response:
+        caminhos.append(request.url.raw_path)
+        if request.url.path.endswith("/auth/sessao"):
+            return httpx.Response(200, json={"access_token": "t", "expira_em":
+                                             "2099-01-01T00:00:00+00:00"})
+        return httpx.Response(200, json={"ok": True})
+
+    cliente = httpx.Client(transport=httpx.MockTransport(responder))
+    portal = PortalClient("http://portal", "u", "s", relogio, http=cliente)
+    portal.detalhe("AB/../?x#1")
+    assert caminhos[-1] == b"/api/_/v2/entregas/AB%2F..%2F%3Fx%231"
 
 
 # ---------- achado 10: campos extras dentro de destinatario/origem não mudam a versão ----------
+def test_extras_aninhados_nao_mudam_o_hash():
+    base = {"codigo_rastreio": "RC1", "nota_fiscal": "1", "pedido_cliente": "P",
+            "destinatario": {"nome": "A", "cidade": "B", "uf": "SP"},
+            "origem": {"cidade": "C", "uf": "RJ"}, "peso_kg": "1.5", "volumes": 1,
+            "valor_mercadoria": "10.00", "valor_frete": "2.00", "status": "coletada",
+            "previsao_entrega": None, "entregue_em": None,
+            "criado_em": "2026-12-01T10:00:00-03:00", "atualizado_em": "2026-12-01T11:00:00-03:00"}
+    rico = json.loads(json.dumps(base))
+    rico["destinatario"]["telefone"] = "11 99999-0000"  # só o detalhe traria
+    rico["origem"]["unidade"] = "CD Norte"
+    assert hash_versao(EntregaResumo.model_validate(base)) == \
+        hash_versao(EntregaResumo.model_validate(rico))
+    alterado = json.loads(json.dumps(base))
+    alterado["destinatario"]["cidade"] = "Outra"
+    assert hash_versao(EntregaResumo.model_validate(base)) != \
+        hash_versao(EntregaResumo.model_validate(alterado))
 
 
 # ---------- achado 12a: conflito de mesma versão vai como prioridade e gera evento ----------
+def test_conflito_de_mesma_versao_e_prioritario_e_registrado(ambiente):
+    amb = ambiente(quantidade=60)
+    amb.carga_completa()
+    codigo = next(iter(amb.mundo.entregas))
+    amb.mundo.entregas[codigo]["status"] = "ocorrencia"  # muda sem mudar atualizado_em
+    amb.sync.reconciliar()
+    prioridade = amb.conn.execute("SELECT prioridade FROM fila_historico WHERE codigo_rastreio=%s",
+                                  (codigo,)).fetchone()
+    assert prioridade == (repo.PRIORIDADE_RECENTE,)
+    assert amb.contar("SELECT count(*) FROM eventos WHERE tipo='conflito_mesma_versao'") == 1

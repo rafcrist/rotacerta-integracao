@@ -9,7 +9,7 @@
   <tbody>
   {% for i in itens %}
     <tr{% if i.ausente_desde %} class="linha--ausente"{% endif %}>
-      <td class="mono"><a href="/entregas/{{ i.codigo_rastreio }}">{{ i.codigo_rastreio }}</a></td>
+      <td class="mono"><a href="/entregas/{{ i.codigo_rastreio | urlencode }}">{{ i.codigo_rastreio }}</a></td>
       <td class="mono">{{ i.nota_fiscal or "—" }}</td>
       <td>{{ i.destinatario_nome or "—" }}</td>
       <td>{{ i.destinatario_cidade or "—" }}/{{ i.destinatario_uf or "—" }}</td>

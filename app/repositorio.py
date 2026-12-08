@@ -131,7 +131,10 @@ def gravar_entrega(conn: psycopg.Connection, e: EntregaResumo, bruto: dict, agor
             or (e.ultima_ocorrencia is not None and gravado.ultima_ocorrencia is not None
                 and gravado.ultima_ocorrencia != e.ultima_ocorrencia.model_dump(mode="json"))
         )
-        if resultado is Resultado.CONFLITO or historico_velho:
+        if resultado is Resultado.CONFLITO:
+            # O portal mudou o conteúdo sem mudar o horário: o detalhe decide, com prioridade.
+            enfileirar(conn, e.codigo_rastreio, e.atualizado_em, agora, PRIORIDADE_RECENTE)
+        elif historico_velho:
             enfileirar(conn, e.codigo_rastreio, e.atualizado_em, agora, prioridade)
     return resultado
 

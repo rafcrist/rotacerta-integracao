@@ -2,7 +2,7 @@
 {% block titulo %}{{ e.codigo_rastreio }}{% endblock %}
 {% block conteudo %}
 <p class="voltar"><a href="javascript:history.back()">‹ Voltar</a></p>
-<div class="cabecalho cabecalho--detalhe" data-versao-url="/entregas/{{ e.codigo_rastreio }}/versao">
+<div class="cabecalho cabecalho--detalhe" data-versao-url="/entregas/{{ e.codigo_rastreio | urlencode }}/versao">
   <h1 class="mono">{{ e.codigo_rastreio }}</h1>
   <span class="status status--{{ e.status if e.status in STATUS_ROTULOS else 'desconhecido' }}">{{ e.status | rotulo }}</span>
   {% if e.ausente_desde %}<span class="selo selo--erro">não encontrada no portal desde {{ e.ausente_desde | hora }}</span>{% endif %}

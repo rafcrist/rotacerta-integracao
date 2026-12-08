@@ -19,6 +19,7 @@ from datetime import UTC, datetime
 from decimal import Decimal
 from email.utils import parsedate_to_datetime
 from typing import Any
+from urllib.parse import quote
 
 import httpx
 
@@ -202,7 +203,8 @@ class PortalClient:
         return self._requisitar("GET", "/v2/entregas", params=params)
 
     def detalhe(self, codigo: str) -> Resposta:
-        return self._requisitar("GET", f"/v2/entregas/{codigo}")
+        # Codificado: um código com "/", "?" ou "#" nunca pode virar outra rota.
+        return self._requisitar("GET", f"/v2/entregas/{quote(codigo, safe='')}")
 
     def fechar(self) -> None:
         self._http.close()

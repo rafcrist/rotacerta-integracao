@@ -98,8 +98,16 @@ def _sha256(texto: str) -> str:
     return hashlib.sha256(texto.encode("utf-8")).hexdigest()
 
 
+# Dentro dos objetos aninhados, só as chaves do manual (extras ficam nos dados brutos).
+_INCLUIR_NO_HASH: dict[str, Any] = {
+    **{campo: True for campo in CAMPOS_VERSIONADOS},
+    "destinatario": {"nome", "cidade", "uf"},
+    "origem": {"cidade", "uf"},
+}
+
+
 def hash_versao(entrega: EntregaResumo) -> str:
-    dados = entrega.model_dump(mode="json", include=set(CAMPOS_VERSIONADOS))
+    dados = entrega.model_dump(mode="json", include=_INCLUIR_NO_HASH)
     # Instantes normalizados para UTC: "-03:00" e "Z" do mesmo instante dão o mesmo hash.
     for campo in ("criado_em", "atualizado_em", "entregue_em"):
         valor = getattr(entrega, campo)
