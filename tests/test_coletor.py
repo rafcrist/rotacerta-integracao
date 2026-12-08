@@ -74,3 +74,32 @@ def test_conta_nao_liberada_espera_sem_coletar(ambiente, relogio):
     amb.mundo.liberado = True
     _rodar(coletor, relogio, 300)
     base_igual_ao_portal(amb)
+
+
+# ---------- achados da auditoria independente (08/12) ----------
+def test_heartbeat_continua_durante_espera_do_portal(ambiente, relogio):
+    """Uma espera longa pedida pelo portal (429, limite) não pode fazer o coletor parecer morto."""
+    from datetime import timedelta
+
+    amb = ambiente(quantidade=5)
+    Coletor(amb.sync, relogio)  # liga as esperas do cliente ao heartbeat
+    amb.portal.listar()
+    velho = relogio.agora() - timedelta(hours=1)
+    repo.atualizar_estado(amb.conn, heartbeat_em=velho)
+    amb.falha("429", rota="/v2/entregas", vezes=1)  # Retry-After: 2 s
+    amb.portal.listar()
+    assert repo.estado(amb.conn)["heartbeat_em"] > velho
+
+
+def test_parada_interrompe_espera_do_portal(ambiente, relogio):
+    import pytest
+
+    from app.portal import Interrompido
+
+    amb = ambiente(quantidade=5)
+    coletor = Coletor(amb.sync, relogio)
+    amb.portal.listar()
+    coletor.parar = True
+    amb.falha("429", rota="/v2/entregas", vezes=1)
+    with pytest.raises(Interrompido):
+        amb.portal.listar()

@@ -21,6 +21,7 @@ from app.portal import (
     ErroCircuitoAberto,
     ErroIntervencao,
     ErroTemporario,
+    Interrompido,
     PortalClient,
 )
 from app.relogio import Relogio
@@ -51,12 +52,25 @@ class Coletor:
         self.agenda = Agenda()
         self.parar = False
         self.situacao_conta = "ok"
+        # As esperas pedidas pelo portal (limite, 429, backoff) podem passar de 60 s: sem isto
+        # o heartbeat envelhece e a tela mostraria "Coletor indisponível" com ele trabalhando.
+        sync.portal.esperar = self._esperar_portal
 
     def dormir(self, segundos: float) -> None:
         """Dorme em fatias de 1 s, mantendo o heartbeat e atendendo ao pedido de parada."""
         fim = self.relogio.monotonico() + segundos
         while not self.parar and self.relogio.monotonico() < fim:
             self.relogio.dormir(min(1.0, fim - self.relogio.monotonico()))
+            self._heartbeat()
+
+    def _esperar_portal(self, segundos: float) -> None:
+        """Espera pedida pelo cliente do portal: em fatias de 1 s, com heartbeat. Se a parada
+        for pedida, abandona a operação ANTES da requisição (nada fica pela metade)."""
+        fim = self.relogio.monotonico() + segundos
+        while (falta := fim - self.relogio.monotonico()) > 0:
+            if self.parar:
+                raise Interrompido("parada pedida durante uma espera do portal")
+            self.relogio.dormir(min(1.0, falta))
             self._heartbeat()
 
     def _heartbeat(self, situacao: str | None = None) -> None:
@@ -129,6 +143,8 @@ class Coletor:
             try:
                 if not self.volta():
                     self.dormir(1.0)
+            except Interrompido:
+                break  # parada pedida: a operação foi abandonada antes de qualquer gravação
             except ErroCircuitoAberto as erro:
                 espera = max(1.0, erro.reabre_em - self.relogio.monotonico())
                 self._heartbeat("aguardando_portal")

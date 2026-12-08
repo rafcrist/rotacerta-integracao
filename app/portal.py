@@ -82,6 +82,11 @@ class ErroIntervencao(ErroPortal):
         self.motivo = motivo
 
 
+class Interrompido(Exception):
+    """Parada pedida (SIGTERM) durante uma espera: a operação é abandonada antes de enviar
+    a requisição. Não é falha do portal (não conta no circuit breaker)."""
+
+
 @dataclass
 class Resposta:
     dados: Any
@@ -175,6 +180,9 @@ class PortalClient:
         self._ao_evento = ao_evento or (lambda nivel, tipo, msg: None)
         self._aleatorio = aleatorio or random.Random()
         self.metricas = Metricas()
+        # Toda espera do cliente (ritmo, 429, backoff, intervalo de login) passa por aqui.
+        # O coletor troca por uma espera que mantém o heartbeat e atende ao pedido de parada.
+        self.esperar: Callable[[float], None] = relogio.dormir
         # sessão
         self._token: str | None = None
         self._token_expira_mono: float = 0.0
@@ -235,7 +243,7 @@ class PortalClient:
         if self._ultimo_login_mono is not None:
             espera = self._ultimo_login_mono + INTERVALO_MIN_LOGIN_S - agora
             if espera > 0:
-                self._relogio.dormir(espera)  # nunca martelar o login
+                self.esperar(espera)  # nunca martelar o login
         self._ultimo_login_mono = self._relogio.monotonico()
         try:
             resposta = self._requisitar("POST", "/auth/sessao", autenticar=False,
@@ -263,7 +271,7 @@ class PortalClient:
         if restante is not None and restante <= MARGEM_RATELIMIT:
             espera = max(espera, self._ratelimit_reset_ate_mono + FOLGA_RESET_S - agora)
         if espera > 0:
-            self._relogio.dormir(espera)
+            self.esperar(espera)
         self._ultima_requisicao_mono = self._relogio.monotonico()
 
     def _ler_ratelimit(self, resposta: httpx.Response) -> None:
@@ -382,7 +390,7 @@ class PortalClient:
                 if espera is not None:
                     self._ao_evento("aviso", "nova_tentativa",
                                     f"{metodo} {caminho}: {motivo}; aguardando {espera:.1f}s")
-                    self._relogio.dormir(espera)
+                    self.esperar(espera)
                     continue
             # falha de rede ou resposta inválida: backoff exponencial com jitter
             espera = self._backoff(tentativa)
@@ -390,7 +398,7 @@ class PortalClient:
                             f"{metodo} {caminho}: {motivo}; tentativa {tentativa + 1}/"
                             f"{tentativas}, aguardando {espera:.1f}s")
             if tentativa < tentativas - 1:
-                self._relogio.dormir(espera)
+                self.esperar(espera)
         self._falha(motivo)
         raise ErroTemporario(f"{metodo} {caminho}: {motivo} após {tentativas} tentativa(s)")
 

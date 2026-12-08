@@ -19,6 +19,7 @@ from app.portal import (
     ErroNaoEncontrado,
     ErroPermanente,
     ErroTemporario,
+    Interrompido,
     PortalClient,
     Resposta,
 )
@@ -163,6 +164,8 @@ class Sincronizador:
         maior = marca
         pagina, total_itens = 1, 0
         while pagina <= LIMITE_PAGINAS:
+            if self.parar():  # a marca d'água não avança: o próximo ciclo refaz tudo
+                raise Interrompido("parada pedida no meio do incremental")
             # -atualizado_em: uma entrega alterada durante a paginação vai para o topo (já lido)
             # e só gera repetição; na ordem crescente ela poderia "empurrar" outra para fora.
             resposta = self.portal.listar(
@@ -323,6 +326,8 @@ class Sincronizador:
         self.evento("info", "reconciliacao_inicio", "conferindo identidade e conteúdo com o portal")
         try:
             while pagina <= LIMITE_PAGINAS:
+                if self.parar():  # incompleta: registrada como tal e sem marcar ausências
+                    raise Interrompido("parada pedida no meio da reconciliação")
                 resposta = self.portal.listar(ordenar="-criado_em", por_pagina=POR_PAGINA,
                                               pagina=pagina)
                 pag = self._validar_pagina(resposta, pagina)
@@ -336,7 +341,7 @@ class Sincronizador:
                 if pagina >= pag.total_paginas:
                     break
                 pagina += 1
-        except ErroTemporario as erro:
+        except (ErroTemporario, Interrompido) as erro:
             # Reconciliação INCOMPLETA: registra, mas nunca marca ausências.
             with self.conn.transaction():
                 repo.registrar_verificacao(
