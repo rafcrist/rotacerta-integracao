@@ -103,6 +103,24 @@ def test_reconciliacao_repete_a_pagina_que_falhou(ambiente):
 
 
 # ---------- achado 9: 404 só confirma ausência de quem já era suspeito ----------
+def test_404_sem_suspeita_nao_marca_ausente(ambiente):
+    amb = ambiente(quantidade=10)
+    amb.carga_completa()
+    codigo = next(iter(amb.mundo.entregas))
+    guardada = amb.mundo.entregas.pop(codigo)
+    with amb.conn.transaction():
+        repo.enfileirar(amb.conn, codigo, amb.relogio.agora(), amb.relogio.agora(), 0)
+    amb.sync.processar_fila(10)  # 404 sem reconciliação antes: não é prova de remoção
+    assert amb.contar("SELECT count(*) FROM entregas WHERE ausente_desde IS NOT NULL") == 0
+    assert amb.contar("SELECT count(*) FROM fila_historico WHERE codigo_rastreio=%s", codigo) == 1
+    amb.mundo.entregas[codigo] = guardada
+
+
+def test_404_json_fora_do_formato_do_portal_nao_e_prova(ambiente_sem_banco):
+    amb = ambiente_sem_banco(quantidade=1)
+    # rota inexistente: o servidor responde 404 em JSON, mas sem o formato {erro, mensagem}
+    with pytest.raises(ErroTemporario):
+        amb.portal._requisitar("GET", "/v2/rota-que-nao-existe")
 
 
 # ---------- achado 8: o código vai codificado na URL ----------

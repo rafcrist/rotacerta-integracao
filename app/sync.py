@@ -226,10 +226,23 @@ class Sincronizador:
             with self.conn.transaction():
                 self._adiar(codigo, str(erro), self.relogio.agora())
             raise
-        except ErroNaoEncontrado:
-            repo.confirmar_ausencia(self.conn, codigo, self.relogio.agora())
-            self.evento("aviso", "ausencia_confirmada",
-                        f"{codigo}: o portal respondeu 404; marcada como ausente (não apagada)")
+        except ErroNaoEncontrado as erro:
+            suspeita = self.conn.execute(
+                "SELECT suspeita_ausencia_em FROM entregas WHERE codigo_rastreio=%s",
+                (codigo,)).fetchone()
+            if suspeita is not None and suspeita[0] is not None:
+                # Dois passos: não apareceu numa reconciliação completa E o detalhe diz 404.
+                repo.confirmar_ausencia(self.conn, codigo, self.relogio.agora())
+                self.evento("aviso", "ausencia_confirmada",
+                            f"{codigo}: o portal respondeu 404; marcada como ausente (não apagada)")
+            else:
+                # Sem a suspeita da reconciliação, um 404 isolado pode ser momentâneo.
+                with self.conn.transaction():
+                    self._adiar(codigo, f"404 sem suspeita prévia ({erro.codigo})",
+                                self.relogio.agora())
+                self.evento("aviso", "detalhe_404_sem_suspeita",
+                            f"{codigo}: detalhe respondeu 404, mas a entrega não era suspeita; "
+                            "nova tentativa depois (ausência só após reconciliação completa)")
             return None
         except ErroPermanente as erro:
             with self.conn.transaction():

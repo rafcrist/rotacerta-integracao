@@ -458,9 +458,11 @@ class PortalClient:
             return (f"HTTP {status}", None, renovou_por_401)
 
         if status == 404:
-            if dados is not None:
+            # Só o formato de erro da API ({erro, mensagem}) diz "este recurso não existe".
+            # 404 em HTML ou em outro JSON (ex.: rota inexistente num proxy) não é prova.
+            if isinstance(dados, dict) and "erro" in dados:
                 raise ErroNaoEncontrado(404, codigo or "nao_encontrado", mensagem)
-            return ("404 sem corpo JSON (resposta estranha)", None, renovou_por_401)
+            return ("404 fora do formato de erro do portal", None, renovou_por_401)
 
         if status == 400 and codigo == "cliente_nao_suportado":
             if self._redescobrir_cliente():
