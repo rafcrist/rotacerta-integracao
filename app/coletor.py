@@ -30,7 +30,9 @@ from app.sync import Sincronizador
 log = logging.getLogger("coletor")
 
 INTERVALO_AUDITORIA_S = 30
-ESPERA_APOS_ERRO_S = 5
+ESPERA_APOS_ERRO_S = 5           # dobra a cada volta seguida com erro...
+ESPERA_MAXIMA_APOS_ERROS_S = 300  # ...até 5 min (uma página sempre quebrada não vira martelada)
+REPETIR_RECONCILIACAO_APOS_FALHA_S = 300
 ESPERA_CONTA_NAO_LIBERADA_S = 30
 ESPERA_ERRO_INESPERADO_S = 30
 
@@ -104,8 +106,9 @@ class Coletor:
 
         trabalhou = False
         if agora >= self.agenda.incremental:
+            # Agendado ANTES: se o ciclo falhar, ele espera o próximo intervalo (não a próxima volta).
+            self.agenda.incremental = agora + cfg.intervalo_incremental_s
             self.sync.ciclo_incremental()
-            self.agenda.incremental = self.relogio.monotonico() + cfg.intervalo_incremental_s
             trabalhou = True
 
         pendentes = self.sync.processar_fila(cfg.lote_detalhes_incremental)
@@ -114,8 +117,8 @@ class Coletor:
 
         agora = self.relogio.monotonico()
         if agora >= self.agenda.verificacao:
+            self.agenda.verificacao = agora + cfg.intervalo_verificacao_s  # antes: ver acima
             self.sync.verificar_contagem()
-            self.agenda.verificacao = agora + cfg.intervalo_verificacao_s
             st = repo.estado(self.sync.conn)
             # Divergência em DUAS verificações seguidas antecipa a reconciliação,
             # respeitando um intervalo mínimo (não reagir a oscilações passageiras).
@@ -127,6 +130,8 @@ class Coletor:
             trabalhou = True
 
         if agora >= self.agenda.reconciliacao:
+            # Se falhar, só tenta de novo depois de uma pausa (o passe custa ~62 requisições).
+            self.agenda.reconciliacao = agora + REPETIR_RECONCILIACAO_APOS_FALHA_S
             self.sync.reconciliar()
             self.agenda.reconciliacao = self.relogio.monotonico() + cfg.intervalo_reconciliacao_s
             trabalhou = True
@@ -139,10 +144,12 @@ class Coletor:
     def executar(self) -> None:
         self.sync.retomar()
         self.sync.evento("info", "coletor_iniciado", "coletor iniciado")
+        erros_seguidos = 0
         while not self.parar:
             try:
                 if not self.volta():
                     self.dormir(1.0)
+                erros_seguidos = 0
             except Interrompido:
                 break  # parada pedida: a operação foi abandonada antes de qualquer gravação
             except ErroCircuitoAberto as erro:
@@ -155,10 +162,15 @@ class Coletor:
                 self._heartbeat(erro.motivo)
                 self.dormir(ESPERA_CREDENCIAIS_S)
             except ErroTemporario as erro:
-                # Ciclo não concluído: nada avançou indevidamente; tenta na próxima volta.
-                self.sync.evento("aviso", "ciclo_interrompido", str(erro))
+                # Ciclo não concluído: nada avançou indevidamente; tenta de novo depois.
+                # Erros seguidos espaçam as tentativas (5 s, 10 s, 20 s... até 5 min).
+                erros_seguidos += 1
+                espera = min(ESPERA_APOS_ERRO_S * 2 ** (erros_seguidos - 1),
+                             ESPERA_MAXIMA_APOS_ERROS_S)
+                self.sync.evento("aviso", "ciclo_interrompido",
+                                 f"{erro}; nova tentativa em {espera:.0f}s")
                 self._heartbeat("recuperando")
-                self.dormir(ESPERA_APOS_ERRO_S)
+                self.dormir(espera)
             except psycopg.OperationalError:
                 raise  # conexão com o banco caiu: main() reconecta
             except Exception as erro:  # noqa: BLE001 - defeito inesperado: registrar alto e seguir

@@ -103,3 +103,30 @@ def test_parada_interrompe_espera_do_portal(ambiente, relogio):
     amb.falha("429", rota="/v2/entregas", vezes=1)
     with pytest.raises(Interrompido):
         amb.portal.listar()
+
+
+def test_reconciliacao_que_falha_nao_repete_sem_pausa(ambiente, relogio):
+    amb = ambiente(quantidade=60)
+    coletor = Coletor(amb.sync, relogio)
+    _rodar(coletor, relogio, 300)
+    base_igual_ao_portal(amb)
+    # Lista com itens sumidos (total > 0): toda reconciliação falha; o incremental e a contagem seguem.
+    amb.falha("vazio", rota="/v2/entregas", vezes=100_000)
+    antes = amb.contar("SELECT count(*) FROM verificacoes WHERE tipo='identidade' AND NOT completa")
+    _rodar(coletor, relogio, 1800)
+    tentativas = amb.contar("SELECT count(*) FROM verificacoes "
+                            "WHERE tipo='identidade' AND NOT completa") - antes
+    assert 1 <= tentativas <= 8, tentativas
+
+
+def test_falha_persistente_na_carga_espaca_as_tentativas(ambiente, relogio):
+    """Uma página da carga que vem sempre inválida não pode virar uma requisição a cada 5 s."""
+    amb = ambiente(quantidade=60)
+    amb.falha("vazio", rota="/v2/entregas", vezes=100_000)  # total > 0, mas sem itens
+    coletor = Coletor(amb.sync, relogio)
+    _rodar(coletor, relogio, 60)
+    antes = amb.mundo.contagem_requisicoes
+    _rodar(coletor, relogio, 1800)
+    feitas = amb.mundo.contagem_requisicoes - antes
+    assert feitas < 40, feitas
+    assert repo.estado(amb.conn)["fase"] == "carga_inicial"  # nada avançou sem dados

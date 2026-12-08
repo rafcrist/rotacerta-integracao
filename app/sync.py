@@ -31,6 +31,11 @@ BRT = timezone(timedelta(hours=-3))
 POR_PAGINA = 50
 LIMITE_PAGINAS = 2000            # trava de segurança contra laço infinito de paginação
 FUTURO_TOLERADO = timedelta(minutes=5)
+TENTATIVAS_PAGINA_RECONCILIACAO = 3  # cada uma já tem as tentativas do cliente HTTP
+# Um total que despenca de uma vez (ex.: uma resposta com total 0) é tratado como resposta
+# inválida na reconciliação: sem isso, um único soluço viraria milhares de "suspeitas".
+FRACAO_MINIMA_DO_TOTAL = 0.5
+MINIMO_PARA_COMPARAR_TOTAL = 20
 STATUS_CONHECIDOS = ["aguardando_coleta", "coletada", "em_transferencia", "em_rota_entrega",
                      "entregue", "ocorrencia", "devolvida", "cancelada"]
 
@@ -323,14 +328,14 @@ class Sincronizador:
         repetidos = 0
         contagem: dict[str, int] = {}
         pagina = 1
+        presentes = self.conn.execute(
+            "SELECT count(*) FROM entregas WHERE ausente_desde IS NULL").fetchone()[0]
         self.evento("info", "reconciliacao_inicio", "conferindo identidade e conteúdo com o portal")
         try:
             while pagina <= LIMITE_PAGINAS:
                 if self.parar():  # incompleta: registrada como tal e sem marcar ausências
                     raise Interrompido("parada pedida no meio da reconciliação")
-                resposta = self.portal.listar(ordenar="-criado_em", por_pagina=POR_PAGINA,
-                                              pagina=pagina)
-                pag = self._validar_pagina(resposta, pagina)
+                pag = self._pagina_da_reconciliacao(pagina, presentes)
                 with self.conn.transaction():
                     validos, _ = self._gravar_itens(pag.itens, self.relogio.agora(),
                                                     repo.PRIORIDADE_NORMAL, contagem)
@@ -378,6 +383,29 @@ class Sincronizador:
                     f"na base; {len(suspeitos)} não vistos no portal (suspeitos); "
                     f"{conteudo['corrigidos']} com conteúdo corrigido")
         return {"identidade": identidade, "conteudo": conteudo}
+
+    def _pagina_da_reconciliacao(self, pagina: int, presentes: int) -> PaginaEntregas:
+        """Uma página do passe completo, com insistência. O passe tem ~62 páginas e o portal
+        falha de propósito: perder o passe inteiro por causa de uma página desperdiçaria todo o
+        orçamento já gasto nele."""
+        for tentativa in range(1, TENTATIVAS_PAGINA_RECONCILIACAO + 1):
+            try:
+                resposta = self.portal.listar(ordenar="-criado_em", por_pagina=POR_PAGINA,
+                                              pagina=pagina)
+                pag = self._validar_pagina(resposta, pagina)
+                if (presentes >= MINIMO_PARA_COMPARAR_TOTAL
+                        and pag.total < presentes * FRACAO_MINIMA_DO_TOTAL):
+                    raise RespostaInvalida(f"total do portal caiu de forma suspeita: {pag.total} "
+                                           f"(a base tem {presentes} presentes)")
+                return pag
+            except ErroCircuitoAberto:
+                raise  # portal fora: o circuit breaker decide quando voltar
+            except ErroTemporario as erro:
+                if tentativa == TENTATIVAS_PAGINA_RECONCILIACAO:
+                    raise
+                self.evento("aviso", "pagina_repetida",
+                            f"reconciliação, página {pagina}: {erro}; tentando de novo")
+        raise AssertionError("inalcançável")
 
     # ---------- auditoria rotativa de históricos ----------
     def auditar_um(self) -> bool:

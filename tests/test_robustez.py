@@ -74,9 +74,32 @@ def test_item_que_o_banco_recusa_nao_trava_a_carga(ambiente):
 
 
 # ---------- achado 5: um "portal vazio" de uma resposta só não vira 3000 suspeitas ----------
+def test_total_zerado_numa_resposta_nao_gera_suspeitas(ambiente):
+    amb = ambiente(quantidade=60)
+    amb.carga_completa()
+    amb.falha("zerado", rota="/v2/entregas", vezes=1)
+    amb.sync.reconciliar()  # a página é pedida de novo e vem certa
+    assert amb.contar("SELECT count(*) FROM entregas WHERE suspeita_ausencia_em IS NOT NULL") == 0
+    assert amb.contar("SELECT count(*) FROM fila_historico") == 0
+
+
+def test_queda_persistente_do_total_nao_marca_ausencias(ambiente):
+    amb = ambiente(quantidade=60)
+    amb.carga_completa()
+    amb.falha("zerado", rota="/v2/entregas", vezes=10_000)
+    with pytest.raises(ErroTemporario):
+        amb.sync.reconciliar()
+    assert amb.contar("SELECT count(*) FROM entregas WHERE suspeita_ausencia_em IS NOT NULL") == 0
 
 
 # ---------- reconciliação longa sobrevive a falhas esporádicas de uma página ----------
+def test_reconciliacao_repete_a_pagina_que_falhou(ambiente):
+    amb = ambiente(quantidade=160)
+    amb.carga_completa()
+    # 4 respostas 500 seguidas esgotam as tentativas de UMA requisição
+    amb.falha("500", rota="/v2/entregas", vezes=4)
+    resultado = amb.sync.reconciliar()
+    assert resultado["identidade"]["ok"]
 
 
 # ---------- achado 9: 404 só confirma ausência de quem já era suspeito ----------
