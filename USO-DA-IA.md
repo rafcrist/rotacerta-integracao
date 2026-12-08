@@ -78,4 +78,24 @@ A revisão crítica que eu pedi exigia uma auditoria independente antes do envio
 *Lição:* os meus testes cobriam bem as falhas **do portal inteiro** (queda, 429, manutenção), mas não as falhas **de uma entrega só**. Essas exigem outro tipo de pergunta: "o que acontece com as outras?".
 
 ## O que aprendi
-(a completar por mim, com as minhas palavras)
+
+Eu venho de C, Python e algoritmos, e tinha pouca experiência com web e banco de dados. Este projeto foi a minha primeira integração "de verdade", e o código inteiro virou material de estudo: estou passando por ele parte por parte (cliente HTTP, sincronização, banco e tela) até conseguir explicar cada decisão sem consultar nada.
+
+- **Estruturar dados:**
+  - A chave primária é o que garante "sem duplicata"; não é o meu código que precisa lembrar disso.
+  - Dinheiro vai em `NUMERIC` e não em `float`; horário vai sempre com fuso.
+  - O histórico fica numa tabela separada, trocado inteiro numa transação.
+  - Guardar o dado bruto (JSONB) protege contra campos novos.
+  - Até uma fila pode ser só uma tabela.
+- **Planejamento:**
+  - Pedir o plano antes de qualquer código, e revisar esse plano com olhar crítico, mudou o projeto. A ordem do incremental, a ausência conservadora e a verificação em 3 níveis vieram dessa revisão, não do primeiro rascunho.
+  - Priorizar (o que é obrigatório, o que é diferencial e o que corta se faltar tempo) e olhar o prazo real. A carga do portal leva mais de uma hora, então ela tinha que rodar cedo.
+- **Arquitetura:**
+  - Separar quem escreve (o coletor) de quem só lê (a tela), com o banco no meio e permissões diferentes.
+  - Uma thread só, quando o gargalo é o limite do portal e não a velocidade.
+  - Pensar em "o que acontece se cair no meio?" para cada passo.
+- **Testes:**
+  - Testar o caso difícil de cada etapa me deu mais segurança do que testar o caminho feliz.
+  - A auditoria mostrou um ponto cego: eu pensava em "e se o portal inteiro cair?", mas não em "e se só uma entrega estiver ruim?".
+  - Tudo passar no teste não quer dizer que funciona. O portal real recusou o cliente até descobrirmos o `X-RC-Client`.
+- **Usar IA:** ela escreve rápido, mas erra com confiança (hipóteses erradas, documentação citando testes que não existiam). O meu trabalho foi direcionar, exigir prova (um teste que falha antes da correção) e entender o resultado o suficiente para defendê-lo.
