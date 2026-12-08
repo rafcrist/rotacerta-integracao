@@ -50,5 +50,15 @@ Registro honesto, escrito durante o trabalho (e não reconstruído no fim). Ferr
    - Instrumentei a sequência: o `Reset` vem em segundos inteiros, e o cliente esperava exatamente esse valor, ficando sempre no limite exato da reposição. Um arredondamento contrário gerava um 429 a cada três requisições.
    - *Correção:* esperar `Reset + 0,5 s` quando o `Remaining` estiver na margem. O teste passou com zero 429, nos dois significados possíveis do `Reset`.
 
+5. **O coletor caiu na primeira execução completa em Docker (`TypeError`).**
+   - Todos os testes passavam, mas ao subir a pilha com o portal falso o coletor parou com `can't compare offset-naive and offset-aware datetimes`.
+   - *Causa raiz:* o uvicorn acrescenta o próprio cabeçalho `Date`, e o portal falso também enviava um. O cabeçalho duplicado chegava como `"data1, data2"`, e a leitura devolvia uma data **sem fuso**, que depois era comparada com datas com fuso. Nos testes o servidor era outro (sem o cabeçalho extra), por isso não aparecia.
+   - *Correção:* `data_http` usa só a primeira data e assume UTC quando não há fuso; o portal falso sobe com `--no-date-header`; e o laço do coletor passou a registrar qualquer erro inesperado (log com traceback e evento no painel) e tentar de novo em 30 s, em vez de morrer.
+   - *Validação:* teste de regressão `test_data_http_sempre_com_fuso` e nova execução completa em Docker (carga, incremental e reconciliação sem erro).
+   - *Lição:* além dos testes, rodar o sistema montado do jeito que será entregue.
+6. **Documentação citando testes que não existiam.**
+   - A matriz de rastreabilidade da arquitetura tinha sido escrita antes do código, com nomes de testes planejados. Ao conferir com `grep`, 29 dos nomes citados não existiam (os testes existiam, com outros nomes, e alguns planejados viraram um só teste parametrizado).
+   - *Correção:* a matriz foi reescrita com os nomes reais e conferida por script.
+
 ## O que aprendi
 (a completar por mim, com as minhas palavras)

@@ -1,6 +1,6 @@
 # Arquitetura consolidada: integração com o portal da RotaCerta
 
-Versão 2 (07/12/2026). Este documento **substitui** o desenho anterior. Ele incorpora a revisão crítica feita pelo Rafael (integridade, versionamento, fila, ausência, validação, observabilidade, segurança e prazo).
+Versão 2 (07/12/2026), atualizada em 08/12 com a sonda no portal real e o que os testes revelaram. Este documento **substitui** o desenho anterior. Ele incorpora a revisão crítica feita pelo Rafael (integridade, versionamento, fila, ausência, validação, observabilidade, segurança e prazo).
 
 Referências: manual do candidato e `docs/NOTAS-PORTAL.md`.
 
@@ -10,9 +10,9 @@ Referências: manual do candidato e `docs/NOTAS-PORTAL.md`.
 
 | Categoria | Itens |
 |---|---|
-| **Confirmado** (visto no código do portal ou em respostas reais) | API JSON em `/api/_`. Login por `POST /auth/sessao` com `{login, senha}`, que devolve `access_token` e `expira_em`. Renovação por `POST /auth/renovar` usando o cookie. 401 com `erro: token_expirado` dispara a renovação. 503 com `text/html` significa manutenção. Lista em `/v2/entregas` com `pagina`, `por_pagina` (máximo de 50), `status`, `busca`, `uf_destino`, `atualizado_desde` e `ordenar` (`-criado_em`, `-atualizado_em`, `atualizado_em`). Detalhe em `/v2/entregas/{codigo}` com o array `ocorrencias`. `/conta/estado` traz `liberado`, `encerrado` e `fim_em`. Cabeçalhos `X-RateLimit-Limit: 40`, `-Remaining` e `-Reset`. O formato de erro é `{erro, mensagem}`. |
-| **Observado em amostras** (provável, mas não garantido) | O token dura cerca de 180 s. `X-RateLimit-Reset` são segundos até a janela reiniciar (valores pequenos, de 2 a 6). `ultima_ocorrencia.ocorrido_em` é igual a `atualizado_em`. Os horários vêm com `-03:00`. O histórico vem em ordem cronológica. `total` ficou em cerca de 3051. |
-| **Hipóteses ainda não verificadas** | Se existe ordenação secundária estável quando há empate de horário. Se o 429 envia `Retry-After`. Se login e renovação contam no limite. Se `atualizado_desde` inclui o próprio instante. Quanto tempo dura o cookie de renovação. Se entregas podem ser removidas. Se o detalhe de uma entrega removida responde 404. |
+| **Confirmado** (visto no código do portal ou em respostas reais) | API JSON em `/api/_`. Login por `POST /auth/sessao` com `{login, senha}`, que devolve `access_token` e `expira_em`. Renovação por `POST /auth/renovar` usando o cookie. 401 com `erro: token_expirado` dispara a renovação. 503 com `text/html` significa manutenção. Lista em `/v2/entregas` com `pagina`, `por_pagina` (máximo de 50), `status`, `busca`, `uf_destino`, `atualizado_desde` e `ordenar` (`-criado_em`, `-atualizado_em`, `atualizado_em`). Detalhe em `/v2/entregas/{codigo}` com o array `ocorrencias`. `/conta/estado` traz `liberado`, `encerrado` e `fim_em`. Cabeçalhos `X-RateLimit-Limit: 40`, `-Remaining` e `-Reset`. O formato de erro é `{erro, mensagem}`. **Toda chamada exige `X-RC-Client` com o identificador do frontend** (`portal-web/3.4.1`); outro valor ou a ausência dá `400 cliente_nao_suportado`. `atualizado_desde` é inclusivo (`>=`). |
+| **Observado em amostras** (provável, mas não garantido) | O token dura cerca de 180 s. O limite se comporta como **balde de fichas**: 40 fichas e reposição de cerca de 1 a cada 1,5 s (~40 req/min sustentadas); `X-RateLimit-Reset` vem em segundos inteiros. A renovação não traz cabeçalhos de limite. HTTP 500 aleatório (2 de 6 na sonda). `ultima_ocorrencia.ocorrido_em` é igual a `atualizado_em`. Os horários vêm com `-03:00`. O histórico vem em ordem cronológica. `total` ficou em cerca de 3051. |
+| **Hipóteses ainda não verificadas** | Se existe ordenação secundária estável quando há empate de horário. Se o 429 envia `Retry-After` (não provocamos 429 no portal real). Se o login conta no limite. Quanto tempo dura o cookie de renovação. Se entregas podem ser removidas. Se o detalhe de uma entrega removida responde 404. |
 | **Limitações impostas pela API** | Não há cursor nem retrato instantâneo consistente (*snapshot*): paginar uma coleção que muda **não garante completude num único passe**. O histórico exige uma requisição por entrega. Não existe filtro de limite superior de data. Não existe versão nem ETag por registro, só `atualizado_em`. |
 | **Garantias da nossa aplicação** | Ver a seção 9. Em resumo: nunca duplica, nunca regride uma versão, nunca apaga dado por causa de uma resposta ruim e nunca avança o progresso sem ter gravado. A **convergência** (a base acaba igual ao portal) depende de reconciliações periódicas e não é instantânea. |
 
@@ -210,12 +210,13 @@ Na tela, entregas ausentes aparecem com uma marca e ficam fora da contagem de co
 - Se a renovação falhar, faz login de novo.
 - Login com 401 ou 403 por credenciais: **erro que exige intervenção humana**. A situação passa a `credenciais_invalidas` e novas tentativas acontecem **no máximo a cada 5 min**. Nunca há um laço de login.
 - Logins têm um intervalo mínimo de 30 s entre si.
+- **Identificação do cliente:** `X-RC-Client` vai com o valor do frontend (`portal-web/3.4.1`), que o portal exige; a nossa identificação honesta vai no `User-Agent` (`rotacerta-coletor/1.0`). Se o portal responder `400 cliente_nao_suportado` (nova versão do frontend), o coletor relê o JavaScript público do portal, extrai o novo identificador e tenta de novo, no máximo uma vez a cada 10 min.
 - O token, os cookies e a senha **nunca vão para os logs**.
 
 ### 6.8 Ritmo, tentativas e *circuit breaker* (uma única hierarquia)
 1. **Ritmo preventivo** (antes de cada requisição):
    - intervalo mínimo de 250 ms entre requisições;
-   - se o último `X-RateLimit-Remaining` for 2 ou menos, espera `X-RateLimit-Reset` segundos.
+   - se o último `X-RateLimit-Remaining` for 2 ou menos, espera `X-RateLimit-Reset` **+ 0,5 s**. A folga existe porque o `Reset` vem arredondado em segundos inteiros: esperar o valor exato num balde de fichas gerava 429 (medido no portal falso: 76 em 278 requisições; com a folga, zero).
    - Interpretação do `Reset`: um valor acima de 10⁹ é tratado como horário Unix; caso contrário, como segundos. Em ambos os casos o valor fica limitado a 60 s. A semântica é **observada, não confirmada**: o limite de 60 s protege contra uma interpretação errada.
 2. **Tentativas de uma requisição** (no máximo 4):
    - 429: espera `Retry-After` (em segundos **ou** em data HTTP), senão o `Reset`, senão o *backoff*; tudo limitado a 120 s.
@@ -223,7 +224,8 @@ Na tela, entregas ausentes aparecem com uma marca e ficam fora da contagem de co
    - 4xx que não seja 401, 404 ou 429: **erro permanente, sem nova tentativa.**
 3. ***Circuit breaker*** (entre operações): se uma requisição falha depois de esgotar as tentativas, `falhas_seguidas` aumenta.
    - Com **5 falhas seguidas**, o circuito abre: nenhuma requisição durante um tempo de espera que começa em 15 s e dobra até **5 min** (o ritmo conservador numa queda prolongada).
-   - Depois disso, o circuito fica meio aberto e faz **uma única** requisição de teste (`GET /conta/estado`). Se der certo, fecha.
+   - Depois disso, o circuito fica meio aberto: a **próxima** requisição de dados vai **uma única vez**, sem tentativas extras. Se der certo, fecha; se falhar, reabre com o dobro da espera.
+   - Só respostas de **dados** fecham o circuito. Um login ou uma renovação bem-sucedidos não contam (antes contavam, e isso mantinha o circuito sempre fechado numa queda da API de dados: 651 requisições em 1 hora simulada).
    - Ao fechar, o ritmo preventivo continua valendo, então **não existe rajada** de requisições depois da recuperação.
    - O *backoff* atua **dentro** de uma requisição; o *circuit breaker*, **entre** requisições. Os dois não competem.
 4. **Classes de erro:**
@@ -307,7 +309,7 @@ Também exibimos: última resposta OK **e** último ciclo concluído (separados)
 
 ## 10. Orçamento e desempenho
 - Primeira carga: cerca de 62 páginas de lista e cerca de 3051 detalhes, mais sessão e verificações, ou seja, aproximadamente **3150 requisições**.
-- Com o limite de 40 por janela, se a janela for de cerca de 10 s (a confirmar pela medição), dá cerca de 4 req/s, ou **de 13 a 15 min**.
+- A estimativa inicial (janela de ~10 s, 13 a 15 min) foi **corrigida pela sonda**: o limite sustentado é de ~40 req/min, então a primeira carga leva **de 60 a 80 min**. A tela continua funcional durante a carga, com progresso e ETA.
 - Medições feitas pelo próprio coletor e exibidas no painel: latência média, taxa efetiva, fila e ETA.
 - **Começamos sequenciais.** Só cogitamos concorrência se a carga real passar de 30 min. Ainda assim ela não aumentaria o limite, que é do portal: o ganho só vem quando a latência, e não o limite, for o gargalo.
 
@@ -346,24 +348,31 @@ Também exibimos: última resposta OK **e** último ciclo concluído (separados)
 
 ## Apêndice A: matriz de rastreabilidade (manual → funcionalidade → teste)
 
+Os nomes abaixo são os dos testes que existem em `tests/` (conferidos com `grep` em 08/12).
+
 | Requisito do manual | Funcionalidade | Teste |
 |---|---|---|
-| Guardar todas as entregas (existentes, novas, finalizadas) | Carga inicial sem filtro de status, incremental e reconciliação | `test_carga_inicial_base_vazia`, `test_entrega_nova_durante_paginacao`, `test_incremental_pega_nova` |
-| Cada entrega uma vez só, no estado mais recente | PK, upsert e regras de versão | `test_upsert_nao_duplica`, `test_resposta_antiga_nao_regride`, `test_mesmo_horario_hash_diferente` |
-| Histórico completo | Fila e substituição transacional | `test_historico_substituido_atomico`, `test_historico_vazio_legitimo`, `test_historico_ausente_rejeitado`, `test_ocorrencia_corrigida` |
-| Status como o portal informa | `status TEXT` cru e rótulo só na tela | `test_status_desconhecido_aceito`, `test_tela_status_desconhecido` |
-| Não quebrar com informações novas | `extra="allow"` e `dados_brutos` | `test_campo_novo_preservado` |
-| Lista com filtro por status e paginação (busca é bônus) | `/` | `test_lista_filtro_e_paginacao`, `test_busca` |
-| Detalhe com informações e histórico | `/entregas/{codigo}` | `test_detalhe_mostra_campos_e_historico` |
-| Atualização em tempo próximo ao real | Incremental a cada 30 s com fila prioritária | `test_incremental_atualiza_alterada`, `test_fila_prioriza_recentes_sem_starvation` |
-| Sessão e expiração | §6.7 | `test_token_expirado_renova`, `test_renovacao_falha_relogin`, `test_credenciais_invalidas_nao_martela` |
-| Limitar requisições, instável, lento, fora do ar | §6.8 | `test_429_com_retry_after`, `test_429_sem_retry_after`, `test_500_backoff`, `test_503_html_manutencao`, `test_timeout`, `test_conexao_cai`, `test_circuito_abre_e_recupera` |
-| Não perder dados | Transações e validação | `test_interrupcao_antes_commit`, `test_interrupcao_depois_commit`, `test_200_incompleto_nao_apaga`, `test_reinicio_retoma_fila` |
-| Ser um bom cliente | Ritmo preventivo e orçamento | `test_ritmo_preventivo_evita_429` |
-| Subir do zero (Docker Compose) | Compose e init do banco | ensaio manual registrado no README |
-| Credenciais fora do código | `.env` | revisão com `git grep` |
-| Logs visíveis | stdout e painel | demonstração |
-| README (arquitetura, descoberta, sessão, limites, falhas, duplicidade, atualização, o que ficou de fora) | `README.md` | revisão final |
+| Guardar todas as entregas (existentes, novas, finalizadas) | Carga inicial sem filtro de status, incremental e reconciliação | `test_carga_inicial_base_vazia`, `test_entrega_nova_durante_a_carga_e_capturada`, `test_incremental_pega_novas_e_alteradas` |
+| Cada entrega uma vez só, no estado mais recente | PK, upsert e regras de versão | `test_carga_repetida_nao_duplica`, `test_resposta_antiga_nao_regride`, `test_mesmo_horario_conteudo_diferente_vira_conflito_e_vai_para_fila`, `test_lista_nao_apaga_campos_que_so_existem_no_detalhe` |
+| Histórico completo | Fila e substituição transacional | `test_historico_substituido_de_forma_atomica`, `test_historico_vazio_e_legitimo`, `test_historico_ausente_nao_apaga_o_gravado`, `test_detalhe_antigo_nao_substitui_historico`, `test_ocorrencia_corrigida_sem_mudar_horario_e_achada_pela_auditoria` |
+| Status como o portal informa | `status TEXT` cru e rótulo só na tela | `test_campo_novo_e_status_desconhecido_sao_preservados`, `test_status_desconhecido_aparece_cru` |
+| Não quebrar com informações novas | `extra="allow"` e `dados_brutos` | `test_campo_novo_e_status_desconhecido_sao_preservados`, `test_item_invalido_nao_derruba_a_pagina` |
+| Lista com filtro por status e paginação (busca é bônus) | `/` | `test_lista_filtro_e_paginacao_combinados`, `test_busca_por_codigo_e_nota_fiscal`, `test_fragmentos_para_atualizacao_automatica` |
+| Detalhe com informações e histórico | `/entregas/{codigo}` | `test_detalhe_mostra_campos_e_historico`, `test_detalhe_inexistente_e_404_amigavel` |
+| Atualização em tempo próximo ao real | Incremental a cada 30 s com fila prioritária | `test_incremental_pega_novas_e_alteradas`, `test_incremental_usa_sobreposicao`, `test_fila_sem_starvation`, `test_sobe_vazio_enche_e_acompanha` |
+| Sessão e expiração | §6.7 | `test_token_expirado_no_portal_renova_e_repete`, `test_token_renovado_antes_de_expirar_sem_novo_login`, `test_renovacao_recusada_faz_login_de_novo`, `test_credenciais_invalidas_pede_intervencao_e_nao_martela` |
+| Identificação exigida pelo portal | `X-RC-Client` e redescoberta | `test_portal_exige_cliente_conhecido_e_redescobre_quando_muda`, `test_cliente_nao_suportado_sem_solucao_pede_intervencao` |
+| Limitar requisições, instável, lento, fora do ar | §6.8 | `test_429_com_retry_after_espera_e_tenta_de_novo`, `test_429_sem_retry_after_usa_reset`, `test_falhas_temporarias_sao_repetidas` (500, 503 HTML, JSON inválido, HTML com 200, 404 HTML), `test_falhas_de_rede_sao_repetidas` (timeout, conexão), `test_manutencao_aparece_na_situacao`, `test_circuito_abre_nao_insiste_e_recupera`, `test_queda_longa_do_portal_e_recuperacao_sem_rajada` |
+| Não perder dados | Transações e validação | `test_interrupcao_antes_do_commit_desfaz_a_pagina`, `test_reinicio_no_meio_da_carga_retoma_sem_perder`, `test_fila_sobrevive_a_reinicio`, `test_pagina_vazia_inesperada_nao_avanca`, `test_marca_dagua_nao_avanca_se_uma_pagina_falhar` |
+| Ser um bom cliente | Ritmo preventivo e orçamento | `test_ritmo_preventivo_evita_429`, `test_ritmo_sem_429_com_limite_em_balde` |
+| "Base = portal" | Verificação em 3 níveis | `test_verificacao_de_contagem_detecta_divergencia`, `test_contagens_iguais_com_codigos_diferentes_sao_detectadas`, `test_conteudo_divergente_com_contagens_iguais_e_corrigido` |
+| Ausência sem apagar | §6.6 | `test_entrega_removida_vira_suspeita_depois_ausente_sem_apagar`, `test_reconciliacao_incompleta_nao_marca_ausencia`, `test_ausente_que_reaparece_volta_a_ser_presente` |
+| Saúde honesta | Heartbeat e 4 dimensões | `test_coletor_parado_nao_aparece_como_saudavel`, `test_historicos_pendentes_nao_e_operacional`, `test_portal_fora_mas_dados_locais_disponiveis` |
+| Segurança da tela | Escape e papel só leitura | `test_conteudo_do_portal_e_escapado`, `test_web_nao_consegue_escrever`, `test_banco_fora_mostra_erro_amigavel` |
+| Subir do zero (Docker Compose) | Compose e init do banco | `test_sobe_vazio_enche_e_acompanha` e ensaio manual registrado no README |
+| Credenciais fora do código | `.env` | revisão com `git log -p` e `git grep` antes do envio |
+| Logs visíveis | stdout e painel | `test_cabecalhos_identificam_a_aplicacao_e_nao_vazam_token` e demonstração |
+| README | `README.md` | revisão final |
 
 ## Apêndice B: matriz de riscos
 
@@ -396,6 +405,10 @@ Também exibimos: última resposta OK **e** último ciclo concluído (separados)
 | Dois papéis no banco; web só leitura; porta só local | Menor privilégio. |
 | Dados brutos sem as `ocorrencias`; a lista não toca no histórico | Evita que o resumo sobrescreva dados do detalhe. |
 | `Retry-After` em segundos **e** em data; `Reset` com limite | A semântica não está confirmada. |
+| `X-RC-Client` com o valor do frontend e redescoberta automática | A sonda mostrou que o portal recusa qualquer outro valor. |
+| Espera `Reset + 0,5 s` na margem do limite | O limite real é um balde de fichas com `Reset` arredondado. |
+| Só respostas de dados fecham o *circuit breaker*; meio-aberto com tentativa única | Teste de queda longa mostrou que renovações mantinham o circuito fechado. |
+| Datas HTTP sem fuso assumidas como UTC | Um cabeçalho `Date` duplicado chegava sem fuso e derrubava o coletor (`TypeError`). |
 
 **Deixado de fora deliberadamente:**
 - **Concorrência:** sem medição que a justifique.

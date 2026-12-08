@@ -36,14 +36,14 @@ Traz os mesmos campos da lista e mais **`ocorrencias`**: o histórico completo, 
 - **O histórico só existe no detalhe**: é uma requisição por entrega.
 
 ## Limite de requisições
-- Toda resposta traz `X-RateLimit-Limit: 40`, `X-RateLimit-Remaining` e `X-RateLimit-Reset` (segundos até a janela reiniciar).
+- Toda resposta de dados traz `X-RateLimit-Limit: 40`, `X-RateLimit-Remaining` e `X-RateLimit-Reset` (segundos inteiros; pela sonda, o comportamento é de balde de fichas, ver abaixo).
 - Quando o limite estoura, a API responde `429` e o portal mostra "Muitas consultas em sequência". Ainda falta confirmar se ela envia `Retry-After`.
 
 ## Falhas conhecidas pelo próprio portal
 - `503` com `content-type: text/html` = "Portal em manutenção". O corpo não é JSON, então é preciso tratar antes de tentar ler o JSON.
 
 ## Consequências para a solução
-- A primeira carga leva cerca de 62 requisições de lista e cerca de 3051 de detalhe. Respeitando o limite de 40 por janela, isso dá uns 10 a 15 minutos. É preciso **mostrar o progresso** e **retomar de onde parou**.
+- A primeira carga leva cerca de 62 requisições de lista e cerca de 3051 de detalhe. Com o limite medido na sonda (~40 requisições por minuto sustentadas), isso dá **de 60 a 80 minutos** (estimativa inicial de 10 a 15 min, corrigida pela sonda abaixo). É preciso **mostrar o progresso** e **retomar de onde parou**.
 - No acompanhamento, consultar `atualizado_desde = (última atualização vista − margem de segurança)` e buscar o detalhe só das entregas que voltarem nessa consulta.
 - Ordenar a primeira carga por `-criado_em` (estável): entregas novas entram no topo, o que só gera repetições, nunca buracos. O upsert resolve as repetições.
 - Renovar o token antes de expirar ou ao receber `401 token_expirado`. Se a renovação falhar, fazer login de novo com as credenciais do `.env`.
