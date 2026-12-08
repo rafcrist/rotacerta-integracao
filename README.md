@@ -22,7 +22,7 @@ As credenciais ficam **só** no arquivo `.env`, que está no `.gitignore`. No Wi
 powershell -ExecutionPolicy Bypass -File .\configurar-env.ps1
 ```
 
-Em outro sistema, copie `.env.example` para `.env` e preencha.
+Em outro sistema, copie `.env.example` para `.env` e preencha. Rodar o script de novo troca só o login e a senha do portal: as senhas do banco são mantidas, porque o volume do Postgres foi criado com elas.
 
 ### 2. Subir
 
