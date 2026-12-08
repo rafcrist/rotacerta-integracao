@@ -31,6 +31,7 @@ log = logging.getLogger("coletor")
 INTERVALO_AUDITORIA_S = 30
 ESPERA_APOS_ERRO_S = 5
 ESPERA_CONTA_NAO_LIBERADA_S = 30
+ESPERA_ERRO_INESPERADO_S = 30
 
 
 @dataclass
@@ -142,6 +143,15 @@ class Coletor:
                 self.sync.evento("aviso", "ciclo_interrompido", str(erro))
                 self._heartbeat("recuperando")
                 self.dormir(ESPERA_APOS_ERRO_S)
+            except psycopg.OperationalError:
+                raise  # conexão com o banco caiu: main() reconecta
+            except Exception as erro:  # noqa: BLE001 - defeito inesperado: registrar alto e seguir
+                # Não é silencioso: vai com traceback para o log e como evento de erro no painel.
+                # As transações garantem que nada ficou pela metade; o laço tenta de novo depois.
+                log.exception("erro inesperado no coletor")
+                self.sync.evento("erro", "erro_inesperado", f"{type(erro).__name__}: {erro}")
+                self._heartbeat("recuperando")
+                self.dormir(ESPERA_ERRO_INESPERADO_S)
         self._heartbeat("parado")
         self.sync.evento("info", "coletor_parado", "coletor encerrado normalmente")
 

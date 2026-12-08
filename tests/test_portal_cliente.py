@@ -226,3 +226,16 @@ def test_ritmo_sem_429_com_limite_em_balde(ambiente_sem_banco, relogio, reset_at
     assert amb.mundo.contagem_429 == 0
     taxa = 200 / (relogio.monotonico() - inicio)
     assert taxa <= 1 / 1.5 * 1.6  # perto da taxa sustentada do balde (fichas iniciais ajudam)
+
+
+def test_data_http_sempre_com_fuso():
+    """Regressão: sob uvicorn o portal falso mandava 2 cabeçalhos Date; o parser devolvia data
+    sem fuso e o incremental quebrava comparando com datas com fuso (TypeError)."""
+    from app.portal import data_http
+
+    for valor in ("Tue, 08 Dec 2026 03:06:05 GMT", "Tue, 08 Dec 2026 03:06:05 -0000",
+                  "Tue, 08 Dec 2026 03:06:05 GMT, Tue, 08 Dec 2026 03:06:05 GMT"):
+        data = data_http(valor)
+        assert data is not None and data.tzinfo is not None, valor
+        assert data == datetime(2026, 12, 8, 3, 6, 5, tzinfo=UTC)
+    assert data_http("lixo") is None and data_http(None) is None

@@ -65,7 +65,7 @@ services:
   portal_falso:
     <<: *app
     profiles: ["falso"]
-    command: ["uvicorn", "--factory", "portal_falso.app:app_do_ambiente", "--host", "0.0.0.0", "--port", "8080"]
+    command: ["uvicorn", "--factory", "portal_falso.app:app_do_ambiente", "--host", "0.0.0.0", "--port", "8080", "--no-date-header"]
     environment:
       FALSO_SIMULACAO: "1"
       FALSO_QUANTIDADE: "300"

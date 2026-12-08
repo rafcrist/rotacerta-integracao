@@ -15,7 +15,7 @@ import random
 import re
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime
 from decimal import Decimal
 from email.utils import parsedate_to_datetime
 from typing import Any
@@ -112,6 +112,19 @@ def _json_ou_none(resposta: httpx.Response) -> Any:
         return None
 
 
+def data_http(valor: str | None) -> datetime | None:
+    """Converte um cabeçalho de data HTTP. Datas HTTP são SEMPRE GMT (RFC 9110), mas o
+    parser devolve data sem fuso para "-0000" ou para cabeçalhos duplicados: assumimos UTC."""
+    if not valor:
+        return None
+    primeira = ",".join(valor.split(",")[:2])  # duplicado chega como "data1, data2"
+    try:
+        data = parsedate_to_datetime(primeira)
+    except (TypeError, ValueError):
+        return None
+    return data if data.tzinfo else data.replace(tzinfo=UTC)
+
+
 def segundos_retry_after(valor: str | None, agora: datetime) -> float | None:
     """Retry-After pode ser um número de segundos OU uma data HTTP."""
     if not valor:
@@ -119,10 +132,8 @@ def segundos_retry_after(valor: str | None, agora: datetime) -> float | None:
     valor = valor.strip()
     if valor.isdigit():
         return float(valor)
-    try:
-        return max(0.0, (parsedate_to_datetime(valor) - agora).total_seconds())
-    except (TypeError, ValueError):
-        return None
+    data = data_http(valor)
+    return None if data is None else max(0.0, (data - agora).total_seconds())
 
 
 def segundos_reset(valor: str | None, agora: datetime) -> float | None:
@@ -399,12 +410,7 @@ class PortalClient:
         dados = _json_ou_none(resposta)
         tipo = resposta.headers.get("content-type", "")
         agora = self._relogio.agora()
-        data_portal = None
-        if "date" in resposta.headers:
-            try:
-                data_portal = parsedate_to_datetime(resposta.headers["date"])
-            except (TypeError, ValueError):
-                data_portal = None
+        data_portal = data_http(resposta.headers.get("date"))
 
         if 200 <= status < 300:
             if dados is None:
