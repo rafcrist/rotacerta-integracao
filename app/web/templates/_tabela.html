@@ -1,0 +1,39 @@
+{% if itens %}
+<div class="tabela-rolagem">
+<table class="tabela">
+  <thead><tr>
+    <th scope="col">Código</th><th scope="col">Nota fiscal</th><th scope="col">Destinatário</th>
+    <th scope="col">Destino</th><th scope="col">Status</th><th scope="col">Previsão</th>
+    <th scope="col">Atualizada no portal</th>
+  </tr></thead>
+  <tbody>
+  {% for i in itens %}
+    <tr{% if i.ausente_desde %} class="linha--ausente"{% endif %}>
+      <td class="mono"><a href="/entregas/{{ i.codigo_rastreio }}">{{ i.codigo_rastreio }}</a></td>
+      <td class="mono">{{ i.nota_fiscal or "—" }}</td>
+      <td>{{ i.destinatario_nome or "—" }}</td>
+      <td>{{ i.destinatario_cidade or "—" }}/{{ i.destinatario_uf or "—" }}</td>
+      <td>
+        <span class="status status--{{ i.status if i.status in STATUS_ROTULOS else 'desconhecido' }}">{{ i.status | rotulo }}</span>
+        {% if i.ausente_desde %}<span class="selo selo--erro" title="O portal respondeu 404 para esta entrega">não encontrada no portal</span>
+        {% elif i.suspeita_ausencia_em %}<span class="selo" title="Não apareceu na última reconciliação; confirmando">verificando presença</span>
+        {% elif i.historico_pendente %}<span class="selo" title="O histórico desta versão ainda está na fila">histórico pendente</span>{% endif %}
+      </td>
+      <td>{{ i.previsao_entrega | data }}</td>
+      <td>{{ i.atualizado_em_portal | hora }}</td>
+    </tr>
+  {% endfor %}
+  </tbody>
+</table>
+</div>
+<nav class="paginacao" aria-label="Paginação">
+  {% if pagina > 1 %}<a href="/?status={{ status | urlencode }}&busca={{ busca | urlencode }}&pagina={{ pagina - 1 }}">‹ Anterior</a>{% else %}<span class="desabilitado">‹ Anterior</span>{% endif %}
+  <span>Página {{ pagina }} de {{ paginas }}</span>
+  {% if pagina < paginas %}<a href="/?status={{ status | urlencode }}&busca={{ busca | urlencode }}&pagina={{ pagina + 1 }}">Próxima ›</a>{% else %}<span class="desabilitado">Próxima ›</span>{% endif %}
+</nav>
+{% else %}
+<div class="vazio">
+  {% if status or busca %}<p>Nenhuma entrega com esses filtros.</p><a href="/">Limpar filtros</a>
+  {% else %}<p>A base ainda está vazia. O coletor está buscando as entregas no portal; elas aparecem aqui conforme chegam.</p>{% endif %}
+</div>
+{% endif %}

@@ -1,0 +1,91 @@
+{% extends "base.html" %}
+{% block titulo %}Saúde da sincronização{% endblock %}
+{% block conteudo %}
+{% set e = saude.estado %}{% set r = saude.resumo %}{% set v = saude.verificacoes %}
+<div class="cabecalho"><h1>Saúde da sincronização</h1>
+  <p class="sutil">Quatro perguntas diferentes: a aplicação responde? o coletor está vivo? o portal está disponível? os dados estão atuais e completos?</p></div>
+
+<div class="grade" id="painel" data-atualizar-pagina="15">
+  <section class="cartao">
+    <h2>1 · Aplicação local</h2>
+    <p><span class="ponto ponto--ok"></span> Interface e banco respondendo (esta página veio do banco local).</p>
+  </section>
+  <section class="cartao">
+    <h2>2 · Coletor</h2>
+    <dl class="campos">
+      <div><dt>Situação</dt><dd><code>{{ e.situacao_coletor }}</code></dd></div>
+      <div><dt>Último sinal (heartbeat)</dt><dd>{{ e.heartbeat_em | ha }}</dd></div>
+      <div><dt>Em execução desde</dt><dd>{{ e.iniciado_em | hora }}</dd></div>
+      <div><dt>Fase</dt><dd>{{ "Carga inicial" if e.fase == "carga_inicial" else "Acompanhamento (incremental)" }}</dd></div>
+      {% if e.fase == "carga_inicial" %}<div><dt>Progresso da lista</dt><dd>página {{ e.carga_pagina }} de {{ e.carga_total_paginas or "?" }}</dd></div>{% endif %}
+    </dl>
+  </section>
+  <section class="cartao">
+    <h2>3 · Portal</h2>
+    <dl class="campos">
+      <div><dt>Situação observada</dt><dd><code>{{ e.situacao_portal }}</code></dd></div>
+      <div><dt>Circuit breaker</dt><dd><code>{{ e.circuito }}</code></dd></div>
+      <div><dt>Falhas seguidas</dt><dd>{{ e.falhas_seguidas }}</dd></div>
+      <div><dt>Última resposta bem-sucedida</dt><dd>{{ e.ultima_resposta_ok_em | ha }}</dd></div>
+      <div><dt>Requisições feitas</dt><dd>{{ e.requisicoes_total | numero }}</dd></div>
+      <div><dt>Respostas 429 recebidas</dt><dd>{{ e.respostas_429_total | numero }}</dd></div>
+      <div><dt>Limite (restante / total)</dt><dd>{{ e.ratelimit_restante if e.ratelimit_restante is not none else "—" }} / {{ e.ratelimit_limite or "—" }}</dd></div>
+      <div><dt>Latência média</dt><dd>{{ (e.latencia_media_ms | round | int) if e.latencia_media_ms else "—" }} ms</dd></div>
+    </dl>
+  </section>
+  <section class="cartao">
+    <h2>4 · Dados: atualidade</h2>
+    <dl class="campos">
+      <div><dt>Último incremental concluído</dt><dd>{{ e.ultimo_incremental_ok_em | ha }}</dd></div>
+      <div><dt>Marca d'água (portal)</dt><dd>{{ e.marca_dagua | hora }}</dd></div>
+      <div><dt>Última reconciliação completa</dt><dd>{{ e.ultima_reconciliacao_ok_em | ha }}</dd></div>
+    </dl>
+  </section>
+  <section class="cartao">
+    <h2>4 · Dados: completude</h2>
+    <dl class="campos">
+      <div><dt>Entregas na base</dt><dd>{{ r.entregas | numero }}</dd></div>
+      <div><dt>Históricos completos</dt><dd>{{ r.historicos_completos | numero }}</dd></div>
+      <div><dt>Históricos pendentes</dt><dd>{{ r.historicos_pendentes | numero }}</dd></div>
+      <div><dt>Tarefa pendente mais antiga</dt><dd>{{ r.pendente_mais_antiga | ha }}</dd></div>
+      <div><dt>Tarefas com erro (reagendadas)</dt><dd>{{ r.tarefas_com_erro | numero }}</dd></div>
+      <div><dt>Verificando presença</dt><dd>{{ r.suspeitas | numero }}</dd></div>
+      <div><dt>Não encontradas no portal</dt><dd>{{ r.ausentes | numero }}</dd></div>
+      {% if saude.eta %}<div><dt>Estimativa para completar</dt><dd>{{ saude.eta }}</dd></div>{% endif %}
+    </dl>
+  </section>
+</div>
+
+<section class="cartao">
+  <h2>Verificações de integridade</h2>
+  <p class="sutil">Sem um retrato instantâneo do portal, não existe "igualdade garantida". Cada nível diz o que verificou, quando e com que escopo.</p>
+  <table class="tabela tabela--compacta">
+    <thead><tr><th>Nível</th><th>Resultado</th><th>Escopo</th><th>Quando</th></tr></thead>
+    <tbody>
+    {% for tipo, nome in [("contagem", "1 · Contagem"), ("identidade", "2 · Identidade"), ("conteudo", "3 · Conteúdo (campos)"), ("auditoria_historico", "3 · Conteúdo (históricos)")] %}
+      {% set x = v[tipo] %}
+      <tr>
+        <td>{{ nome }}</td>
+        <td>{% if not x %}<span class="sutil">ainda não feita</span>
+            {% elif not x.completa %}<span class="selo selo--aviso">incompleta</span> {{ x.resultado.erro }}
+            {% elif x.resultado.ok %}<span class="selo selo--ok">sem divergências</span>
+            {% else %}<span class="selo selo--aviso">divergências</span>{% endif %}
+            {% if x and x.completa %}<details><summary>detalhes</summary><pre>{{ x.resultado | tojson(indent=2) }}</pre></details>{% endif %}</td>
+        <td>{{ x.escopo if x else "—" }}</td>
+        <td>{{ x.concluida_em | ha if x else "—" }}</td>
+      </tr>
+    {% endfor %}
+      <tr><td>Cobertura da auditoria</td><td colspan="3">{{ r.historicos_verificados_24h | numero }} de {{ r.entregas | numero }} históricos conferidos com o portal nas últimas 24 h</td></tr>
+    </tbody>
+  </table>
+</section>
+
+<section class="cartao">
+  <h2>Eventos recentes do coletor</h2>
+  <ol class="eventos">
+    {% for ev in saude.eventos %}
+    <li class="evento evento--{{ ev.nivel }}"><time>{{ ev.em | hora(False) }}</time> <code>{{ ev.tipo }}</code> {{ ev.mensagem }}</li>
+    {% else %}<li class="sutil">Nenhum evento ainda.</li>{% endfor %}
+  </ol>
+</section>
+{% endblock %}

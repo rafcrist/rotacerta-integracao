@@ -1,0 +1,25 @@
+{% extends "base.html" %}
+{% block conteudo %}
+<div class="cabecalho">
+  <h1>Entregas</h1>
+  <p class="sutil">{{ total | numero }} encontrada(s){% if status or busca %} com os filtros atuais{% endif %}.</p>
+</div>
+<form class="filtros" method="get" action="/" role="search">
+  <label>Status
+    <select name="status" onchange="this.form.submit()">
+      <option value="">Todos</option>
+      {% for c in contagem_status %}
+      <option value="{{ c.status }}" {% if c.status == status %}selected{% endif %}>{{ c.status | rotulo }} ({{ c.n | numero }})</option>
+      {% endfor %}
+    </select>
+  </label>
+  <label class="filtros__busca">Buscar
+    <input type="search" name="busca" value="{{ busca }}" placeholder="Código, nota fiscal ou destinatário" autocomplete="off">
+  </label>
+  <button type="submit">Filtrar</button>
+  {% if status or busca %}<a class="botao-secundario" href="/">Limpar</a>{% endif %}
+</form>
+<div id="tabela" data-atualizar="/fragmentos/lista?status={{ status | urlencode }}&busca={{ busca | urlencode }}&pagina={{ pagina }}">
+  {% include "_tabela.html" %}
+</div>
+{% endblock %}

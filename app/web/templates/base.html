@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block titulo %}Entregas{% endblock %} · Integração RotaCerta</title>
+  <link rel="stylesheet" href="/static/estilo.css">
+  <script src="/static/app.js" defer></script>
+</head>
+<body>
+  <header class="topo">
+    <div class="topo__marca">Entregas <span>integração local · portal RotaCerta</span></div>
+    <nav class="topo__nav" aria-label="Seções">
+      <a href="/" {% if request.url.path == "/" %}aria-current="page"{% endif %}>Entregas</a>
+      <a href="/saude" {% if request.url.path == "/saude" %}aria-current="page"{% endif %}>Saúde da sincronização</a>
+    </nav>
+  </header>
+  {% if saude %}
+  <div id="faixa" data-atualizar="/fragmentos/faixa">{% include "_faixa.html" %}</div>
+  {% endif %}
+  <main class="conteudo">{% block conteudo %}{% endblock %}</main>
+  <footer class="rodape">Somente leitura · dados da base local, sincronizada com o portal · horários de Brasília</footer>
+</body>
+</html>

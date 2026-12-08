@@ -1,0 +1,74 @@
+{% extends "base.html" %}
+{% block titulo %}{{ e.codigo_rastreio }}{% endblock %}
+{% block conteudo %}
+<p class="voltar"><a href="javascript:history.back()">‹ Voltar</a></p>
+<div class="cabecalho cabecalho--detalhe" data-versao-url="/entregas/{{ e.codigo_rastreio }}/versao">
+  <h1 class="mono">{{ e.codigo_rastreio }}</h1>
+  <span class="status status--{{ e.status if e.status in STATUS_ROTULOS else 'desconhecido' }}">{{ e.status | rotulo }}</span>
+  {% if e.ausente_desde %}<span class="selo selo--erro">não encontrada no portal desde {{ e.ausente_desde | hora }}</span>{% endif %}
+  <div id="aviso-novo" class="aviso-novo" hidden>Há dados novos desta entrega. <a href="">Atualizar a página</a></div>
+</div>
+<div class="grade">
+  <section class="cartao">
+    <h2>Pedido</h2>
+    <dl class="campos">
+      <div><dt>Nota fiscal</dt><dd class="mono">{{ e.nota_fiscal or "—" }}</dd></div>
+      <div><dt>Pedido do cliente</dt><dd class="mono">{{ e.pedido_cliente or "—" }}</dd></div>
+      <div><dt>Destinatário</dt><dd>{{ e.destinatario_nome or "—" }}</dd></div>
+      <div><dt>Destino</dt><dd>{{ e.destinatario_cidade or "—" }}/{{ e.destinatario_uf or "—" }}</dd></div>
+      <div><dt>Origem (unidade)</dt><dd>{{ e.origem_cidade or "—" }}/{{ e.origem_uf or "—" }}</dd></div>
+    </dl>
+  </section>
+  <section class="cartao">
+    <h2>Carga</h2>
+    <dl class="campos">
+      <div><dt>Peso</dt><dd>{{ e.peso_kg | numero }} kg</dd></div>
+      <div><dt>Volumes</dt><dd>{{ e.volumes | numero }}</dd></div>
+      <div><dt>Valor da mercadoria</dt><dd>{{ e.valor_mercadoria | dinheiro }}</dd></div>
+      <div><dt>Valor do frete</dt><dd>{{ e.valor_frete | dinheiro }}</dd></div>
+    </dl>
+  </section>
+  <section class="cartao">
+    <h2>Situação</h2>
+    <dl class="campos">
+      <div><dt>Status no portal</dt><dd><code>{{ e.status }}</code></dd></div>
+      <div><dt>Previsão de entrega</dt><dd>{{ e.previsao_entrega | data }}</dd></div>
+      <div><dt>Entregue em</dt><dd>{{ e.entregue_em | hora }}</dd></div>
+      <div><dt>Registrada no portal</dt><dd>{{ e.criado_em_portal | hora }}</dd></div>
+      <div><dt>Atualizada no portal</dt><dd>{{ e.atualizado_em_portal | hora }}</dd></div>
+    </dl>
+  </section>
+</div>
+
+<section class="cartao">
+  <h2>Histórico de ocorrências</h2>
+  {% if tarefa %}
+  <p class="aviso">Histórico desta versão na fila de atualização{% if tarefa.tentativas %} ({{ tarefa.tentativas }} tentativa(s); último erro: {{ tarefa.ultimo_erro }}){% endif %}. O que aparece abaixo é a última versão confirmada.</p>
+  {% endif %}
+  {% if e.historico_versao is none %}
+  <p class="sutil">O histórico ainda não foi baixado.</p>
+  {% elif ocorrencias %}
+  <ol class="linha-do-tempo">
+    {% for o in ocorrencias %}
+    <li class="{% if loop.first %}atual{% endif %}">
+      <time datetime="{{ o.ocorrido_em.isoformat() }}">{{ o.ocorrido_em | hora }}</time>
+      <div><strong>{{ o.descricao or o.tipo }}</strong>
+        <span class="sutil">{{ o.local or "" }}{% if o.tipo %} · <code>{{ o.tipo }}</code>{% endif %}</span></div>
+    </li>
+    {% endfor %}
+  </ol>
+  {% else %}
+  <p class="sutil">O portal não informa nenhuma ocorrência para esta entrega.</p>
+  {% endif %}
+  <p class="rodape-cartao sutil">Histórico conferido com o portal {{ e.historico_verificado_em | ha }}.</p>
+</section>
+
+{% if extras %}
+<section class="cartao">
+  <h2>Outras informações do portal</h2>
+  <dl class="campos">
+    {% for k, v in extras.items() %}<div><dt><code>{{ k }}</code></dt><dd>{{ v }}</dd></div>{% endfor %}
+  </dl>
+</section>
+{% endif %}
+{% endblock %}

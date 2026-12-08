@@ -1,0 +1,15 @@
+{% set s = saude.situacao %}{% set e = saude.estado %}
+<section class="faixa faixa--{{ s.nivel }}" aria-live="polite">
+  <div class="faixa__principal">
+    <span class="ponto ponto--{{ s.nivel }}" aria-hidden="true"></span>
+    <strong>{{ s.titulo }}</strong>
+    {% for d in s.detalhes %}<span class="faixa__detalhe">{{ d }}</span>{% endfor %}
+  </div>
+  <dl class="faixa__metricas">
+    <div><dt>Entregas na base</dt><dd>{{ saude.resumo.entregas | numero }}</dd></div>
+    <div><dt>Históricos pendentes</dt><dd>{{ saude.resumo.historicos_pendentes | numero }}</dd></div>
+    <div><dt>Última sincronização</dt><dd>{{ e.ultimo_incremental_ok_em | ha }}</dd></div>
+    <div><dt>Coletor (sinal)</dt><dd>{{ e.heartbeat_em | ha }}</dd></div>
+    {% if saude.eta %}<div><dt>Estimativa p/ completar</dt><dd>{{ saude.eta }}</dd></div>{% endif %}
+  </dl>
+</section>
