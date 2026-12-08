@@ -1,0 +1,203 @@
+"""Processo do coletor: um laço, uma thread, um único cliente do portal.
+
+Cada "volta" do laço faz um pouco de cada trabalho pendente (lotes pequenos), então uma fila
+grande de históricos nunca impede o incremental, e todos dividem o mesmo ritmo de requisições.
+
+    python -m app.coletor
+"""
+
+import logging
+import signal
+import sys
+from dataclasses import dataclass
+
+import psycopg
+
+from app import config as configuracao
+from app import repositorio as repo
+from app.db import aplicar_esquema, conectar_com_espera
+from app.portal import (
+    ESPERA_CREDENCIAIS_S,
+    ErroCircuitoAberto,
+    ErroIntervencao,
+    ErroTemporario,
+    PortalClient,
+)
+from app.relogio import Relogio
+from app.sync import Sincronizador
+
+log = logging.getLogger("coletor")
+
+INTERVALO_AUDITORIA_S = 30
+ESPERA_APOS_ERRO_S = 5
+ESPERA_CONTA_NAO_LIBERADA_S = 30
+
+
+@dataclass
+class Agenda:
+    """Próximo instante (monotônico) de cada tarefa periódica."""
+    conta: float = 0.0
+    incremental: float = 0.0
+    verificacao: float = 0.0
+    reconciliacao: float = 0.0
+    auditoria: float = 0.0
+
+
+class Coletor:
+    def __init__(self, sync: Sincronizador, relogio: Relogio) -> None:
+        self.sync = sync
+        self.relogio = relogio
+        self.agenda = Agenda()
+        self.parar = False
+        self.situacao_conta = "ok"
+
+    def dormir(self, segundos: float) -> None:
+        """Dorme em fatias de 1 s, mantendo o heartbeat e atendendo ao pedido de parada."""
+        fim = self.relogio.monotonico() + segundos
+        while not self.parar and self.relogio.monotonico() < fim:
+            self.relogio.dormir(min(1.0, fim - self.relogio.monotonico()))
+            self._heartbeat()
+
+    def _heartbeat(self, situacao: str | None = None) -> None:
+        try:
+            self.sync.salvar_metricas(situacao)
+        except psycopg.Error:
+            log.warning("não foi possível gravar o heartbeat (banco indisponível?)")
+
+    def volta(self) -> bool:
+        """Uma volta do laço. Devolve True se houve trabalho (False = pode descansar)."""
+        cfg = self.sync.cfg
+        agora = self.relogio.monotonico()
+
+        if agora >= self.agenda.conta:
+            self.situacao_conta = self.sync.verificar_conta()
+            espera = cfg.intervalo_conta_s if self.situacao_conta == "ok" else ESPERA_CONTA_NAO_LIBERADA_S
+            self.agenda.conta = agora + espera
+        if self.situacao_conta != "ok":
+            self._heartbeat(self.situacao_conta)
+            return False
+
+        fase = repo.estado(self.sync.conn)["fase"]
+        if fase == "carga_inicial":
+            self._heartbeat("carga_inicial")
+            terminou = self.sync.passo_carga()
+            self.sync.processar_fila(cfg.lote_detalhes_carga)
+            if terminou:
+                self.agenda.incremental = self.agenda.verificacao = self.relogio.monotonico()
+                self.agenda.reconciliacao = self.relogio.monotonico()
+            return True
+
+        trabalhou = False
+        if agora >= self.agenda.incremental:
+            self.sync.ciclo_incremental()
+            self.agenda.incremental = self.relogio.monotonico() + cfg.intervalo_incremental_s
+            trabalhou = True
+
+        pendentes = self.sync.processar_fila(cfg.lote_detalhes_incremental)
+        trabalhou = trabalhou or pendentes > 0
+        self._heartbeat("historicos_pendentes" if pendentes else "operacional")
+
+        agora = self.relogio.monotonico()
+        if agora >= self.agenda.verificacao:
+            self.sync.verificar_contagem()
+            self.agenda.verificacao = agora + cfg.intervalo_verificacao_s
+            st = repo.estado(self.sync.conn)
+            # Divergência em DUAS verificações seguidas antecipa a reconciliação,
+            # respeitando um intervalo mínimo (não reagir a oscilações passageiras).
+            ultima = st["ultima_reconciliacao_ok_em"]
+            if st["divergencias_seguidas"] >= 2 and (
+                    ultima is None or (self.relogio.agora() - ultima).total_seconds()
+                    >= cfg.intervalo_min_reconciliacao_s):
+                self.agenda.reconciliacao = agora
+            trabalhou = True
+
+        if agora >= self.agenda.reconciliacao:
+            self.sync.reconciliar()
+            self.agenda.reconciliacao = self.relogio.monotonico() + cfg.intervalo_reconciliacao_s
+            trabalhou = True
+
+        if pendentes == 0 and agora >= self.agenda.auditoria:
+            self.sync.auditar_um()
+            self.agenda.auditoria = agora + INTERVALO_AUDITORIA_S
+        return trabalhou
+
+    def executar(self) -> None:
+        self.sync.retomar()
+        self.sync.evento("info", "coletor_iniciado", "coletor iniciado")
+        while not self.parar:
+            try:
+                if not self.volta():
+                    self.dormir(1.0)
+            except ErroCircuitoAberto as erro:
+                espera = max(1.0, erro.reabre_em - self.relogio.monotonico())
+                self._heartbeat("aguardando_portal")
+                self.dormir(espera)
+            except ErroIntervencao as erro:
+                self.sync.evento("erro", erro.motivo, "precisa de intervenção; nova tentativa em "
+                                                     f"{ESPERA_CREDENCIAIS_S:.0f}s")
+                self._heartbeat(erro.motivo)
+                self.dormir(ESPERA_CREDENCIAIS_S)
+            except ErroTemporario as erro:
+                # Ciclo não concluído: nada avançou indevidamente; tenta na próxima volta.
+                self.sync.evento("aviso", "ciclo_interrompido", str(erro))
+                self._heartbeat("recuperando")
+                self.dormir(ESPERA_APOS_ERRO_S)
+        self._heartbeat("parado")
+        self.sync.evento("info", "coletor_parado", "coletor encerrado normalmente")
+
+
+class _Parada:
+    """Pedido de parada (SIGTERM/SIGINT), compartilhado entre o handler e o laço."""
+    pedida = False
+    coletor: Coletor | None = None
+
+
+def _rodar(conn: psycopg.Connection, cfg: configuracao.Config, relogio: Relogio) -> None:
+    aplicar_esquema(conn)
+    eventos: list[Sincronizador] = []  # o portal avisa eventos ao sincronizador criado abaixo
+    portal = PortalClient(
+        cfg.base_url, cfg.login, cfg.senha, relogio, cliente_id=cfg.cliente_id,
+        timeout_conexao_s=cfg.timeout_conexao_s, timeout_leitura_s=cfg.timeout_leitura_s,
+        ao_evento=lambda nivel, tipo, msg: eventos[0].evento(nivel, tipo, msg))
+    sync = Sincronizador(conn, portal, relogio, cfg, parar=lambda: _Parada.pedida)
+    eventos.append(sync)
+    repo.atualizar_estado(conn, iniciado_em=relogio.agora())
+    _Parada.coletor = Coletor(sync, relogio)
+    _Parada.coletor.parar = _Parada.pedida
+    try:
+        _Parada.coletor.executar()
+    finally:
+        portal.fechar()
+
+
+def main() -> None:
+    logging.basicConfig(level=logging.INFO, stream=sys.stdout,
+                        format="%(asctime)s %(levelname)-7s %(message)s", datefmt="%H:%M:%S")
+    logging.getLogger("httpx").setLevel(logging.WARNING)  # não logar URLs/cabeçalhos
+    cfg = configuracao.carregar()
+    relogio = Relogio()
+
+    def pedir_parada(*_):
+        log.info("sinal de parada recebido; terminando a operação atual")
+        _Parada.pedida = True
+        if _Parada.coletor:
+            _Parada.coletor.parar = True
+
+    signal.signal(signal.SIGTERM, pedir_parada)
+    signal.signal(signal.SIGINT, pedir_parada)
+
+    while not _Parada.pedida:
+        conn = conectar_com_espera(cfg.database_url, relogio, parar=lambda: _Parada.pedida)
+        try:
+            _rodar(conn, cfg, relogio)
+            return
+        except psycopg.OperationalError:
+            # O estado está todo no banco: ao reconectar, o trabalho continua de onde parou.
+            log.exception("conexão com o banco perdida; reconectando")
+            relogio.dormir(3)
+        finally:
+            conn.close()
+
+
+if __name__ == "__main__":
+    main()

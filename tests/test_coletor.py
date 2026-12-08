@@ -1,0 +1,76 @@
+"""O laço do coletor de ponta a ponta (com relógio falso): sobe vazio, enche, acompanha,
+sobrevive a uma queda longa do portal e não manda rajadas quando ele volta."""
+
+from app import repositorio as repo
+from app.coletor import Coletor
+from tests.conftest import base_igual_ao_portal
+
+
+def _rodar(coletor: Coletor, relogio, segundos: float) -> None:
+    """Simula o laço de executar() por N segundos de relógio falso."""
+    fim = relogio.monotonico() + segundos
+    original = coletor.volta
+
+    def volta_com_limite():
+        if relogio.monotonico() >= fim:
+            coletor.parar = True
+            return True
+        return original()
+
+    coletor.volta = volta_com_limite
+    coletor.parar = False
+    coletor.executar()
+    coletor.volta = original
+
+
+def test_sobe_vazio_enche_e_acompanha(ambiente, relogio):
+    amb = ambiente(quantidade=180)
+    coletor = Coletor(amb.sync, relogio)
+    _rodar(coletor, relogio, 600)
+    base_igual_ao_portal(amb)
+    estado = repo.estado(amb.conn)
+    assert estado["fase"] == "incremental"
+    assert estado["heartbeat_em"] is not None
+
+    for _ in range(10):  # a equipe mexe no portal
+        amb.mundo.nova_entrega()
+        amb.mundo.avancar()
+        relogio.avancar(5)
+    _rodar(coletor, relogio, 120)
+    base_igual_ao_portal(amb)
+    assert amb.mundo.contagem_429 == 0
+
+
+def test_queda_longa_do_portal_e_recuperacao_sem_rajada(ambiente, relogio):
+    amb = ambiente(quantidade=60)
+    coletor = Coletor(amb.sync, relogio)
+    _rodar(coletor, relogio, 300)
+    base_igual_ao_portal(amb)
+
+    amb.falha("500", rota="", vezes=10_000)  # portal fora por muito tempo
+    antes = amb.mundo.contagem_requisicoes
+    _rodar(coletor, relogio, 3600)
+    durante = amb.mundo.contagem_requisicoes - antes
+    # Com circuit breaker (resfriamento até 5 min), uma hora de queda custa poucas requisições.
+    assert durante < 120, durante
+    assert repo.estado(amb.conn)["circuito"] in ("aberto", "meio_aberto")
+
+    amb.mundo.falhas.clear()  # portal voltou
+    amb.mundo.nova_entrega()
+    _rodar(coletor, relogio, 900)
+    base_igual_ao_portal(amb)
+    assert repo.estado(amb.conn)["circuito"] == "fechado"
+    assert amb.mundo.contagem_429 == 0  # nenhuma rajada na volta
+
+
+def test_conta_nao_liberada_espera_sem_coletar(ambiente, relogio):
+    amb = ambiente(quantidade=10)
+    amb.mundo.liberado = False
+    coletor = Coletor(amb.sync, relogio)
+    _rodar(coletor, relogio, 120)
+    assert amb.contar("SELECT count(*) FROM entregas") == 0
+    coletor.volta()  # ao parar, a situação vira "parado"; uma volta mostra a situação viva
+    assert repo.estado(amb.conn)["situacao_coletor"] == "conta_nao_liberada"
+    amb.mundo.liberado = True
+    _rodar(coletor, relogio, 300)
+    base_igual_ao_portal(amb)
