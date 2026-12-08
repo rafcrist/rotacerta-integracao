@@ -1,6 +1,6 @@
 # Sobe tudo com:  docker compose up --build
 # Base vazia:     docker compose down -v   (APAGA o volume do banco)  e depois  up --build
-# Portal falso:   RC_BASE_URL=http://portal_falso:8080 no .env  +  docker compose --profile falso up --build
+# Portal falso:   docker compose -p rotacerta-falso --env-file .env --env-file falso.env --profile falso up --build
 # Testes:         docker compose --profile testes run --rm testes
 name: rotacerta
 
