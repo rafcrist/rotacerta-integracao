@@ -173,3 +173,24 @@ def test_interpretacao_retry_after_e_reset():
     assert segundos_reset("3", agora) == 3
     assert segundos_reset(str(agora.timestamp() + 20), agora) == pytest.approx(20)
     assert segundos_reset("99999", agora) == 60  # limitado
+
+
+def test_renovacao_ok_nao_fecha_circuito_se_dados_continuam_fora(ambiente_sem_banco, relogio):
+    """Regressão: login/renovação funcionando NÃO prova que o portal voltou.
+
+    Bug encontrado pelo teste de queda longa: cada renovação bem-sucedida zerava as falhas e
+    fechava o circuito, e o coletor fazia ~650 requisições numa hora de portal fora.
+    """
+    amb = ambiente_sem_banco(quantidade=1)
+    amb.portal.listar()
+    amb.falha("500", rota="/v2/entregas", vezes=10_000)  # só a API de dados cai
+    for _ in range(FALHAS_PARA_ABRIR):
+        with pytest.raises(ErroTemporario):
+            amb.portal.listar()
+    relogio.avancar(200)  # token expira; a renovação vai funcionar
+    antes = len(amb.transporte.caminhos)
+    with pytest.raises(ErroTemporario):
+        amb.portal.listar()  # meio-aberto: renova + UMA requisição de teste
+    dados = [c for c in amb.transporte.caminhos[antes:] if "/v2/entregas" in c]
+    assert len(dados) == 1
+    assert amb.portal.metricas.circuito == "aberto"

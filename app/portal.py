@@ -302,7 +302,9 @@ class PortalClient:
         self._verificar_circuito()
         renovou_por_401 = False
         motivo = "desconhecido"
-        for tentativa in range(MAX_TENTATIVAS):
+        # No meio-aberto, a requisição de teste é UMA só (sem tentativas extras).
+        tentativas = 1 if self.metricas.circuito == "meio_aberto" and autenticar else MAX_TENTATIVAS
+        for tentativa in range(tentativas):
             if autenticar:
                 self._garantir_sessao()
             self._aguardar_vez()
@@ -320,7 +322,10 @@ class PortalClient:
                 self._ler_ratelimit(resposta)
                 resultado = self._interpretar(resposta, caminho, autenticar, renovou_por_401)
                 if isinstance(resultado, Resposta):
-                    self._sucesso()
+                    # Só uma resposta de DADOS prova que o portal voltou. Login/renovação
+                    # funcionando não basta (a API de dados pode continuar fora).
+                    if autenticar:
+                        self._sucesso()
                     return resultado
                 motivo, espera, renovou_por_401 = resultado
                 if espera is not None:
@@ -332,11 +337,11 @@ class PortalClient:
             espera = self._backoff(tentativa)
             self._ao_evento("aviso", "nova_tentativa",
                             f"{metodo} {caminho}: {motivo}; tentativa {tentativa + 1}/"
-                            f"{MAX_TENTATIVAS}, aguardando {espera:.1f}s")
-            if tentativa < MAX_TENTATIVAS - 1:
+                            f"{tentativas}, aguardando {espera:.1f}s")
+            if tentativa < tentativas - 1:
                 self._relogio.dormir(espera)
         self._falha(motivo)
-        raise ErroTemporario(f"{metodo} {caminho}: {motivo} após {MAX_TENTATIVAS} tentativas")
+        raise ErroTemporario(f"{metodo} {caminho}: {motivo} após {tentativas} tentativa(s)")
 
     def _medir(self, inicio: float) -> None:
         self.metricas.requisicoes += 1
