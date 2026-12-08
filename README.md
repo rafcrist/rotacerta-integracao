@@ -46,6 +46,16 @@ A tela funciona desde o primeiro segundo e mostra o progresso da carga. **A prim
 | `docker compose down` | Remove os containers. **Os dados continuam** no volume. |
 | `docker compose down -v` | ⚠️ **Destrutivo:** apaga o volume do banco. Use para começar de uma base vazia. |
 
+### Backup da base
+
+```powershell
+New-Item -ItemType Directory -Force dados_locais
+docker compose exec -T postgres pg_dump -U postgres -Fc -f /tmp/rotacerta.dump rotacerta
+docker compose cp postgres:/tmp/rotacerta.dump dados_locaisotacerta.dump
+```
+
+`dados_locais/` e `*.dump` estão no `.gitignore`: cópias de dados reais nunca vão para o repositório. (No PowerShell 5.1, não use `>` para isso: ele regrava a saída como texto e corrompe o arquivo.)
+
 ### Rodar com o portal falso (sem tocar no portal real)
 
 O repositório inclui um portal falso ([`portal_falso/app.py`](portal_falso/app.py)) que imita a API, **só com dados sintéticos**, e simula alterações a cada 5 s. O arquivo `falso.env` só troca o endereço do portal, e o nome de projeto separado (`-p`) dá a ele **um banco próprio**, sem misturar com a base real:
