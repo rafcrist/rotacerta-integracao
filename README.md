@@ -51,8 +51,7 @@ A tela funciona desde o primeiro segundo e mostra o progresso da carga. **A prim
 ```powershell
 New-Item -ItemType Directory -Force dados_locais
 docker compose exec -T postgres pg_dump -U postgres -Fc -f /tmp/rotacerta.dump rotacerta
-docker compose cp postgres:/tmp/rotacerta.dump dados_locais
-otacerta.dump
+docker compose cp postgres:/tmp/rotacerta.dump dados_locais\rotacerta.dump
 ```
 
 `dados_locais/` e `*.dump` estão no `.gitignore`: cópias de dados reais nunca vão para o repositório. (No PowerShell 5.1, não use `>` para isso: ele regrava a saída como texto e corrompe o arquivo.)
